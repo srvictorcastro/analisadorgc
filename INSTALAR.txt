@@ -1,0 +1,46 @@
+GC Analisador de Lobbies - como instalar
+=========================================
+
+Funciona no Google Chrome (ou Edge, Brave).
+
+1. Extraia este .zip numa pasta que você não vai apagar
+   (ex.: Documentos\GC Analisador). O Chrome usa os arquivos dessa pasta;
+   se ela for apagada ou movida, a extensão para de funcionar.
+2. Abra chrome://extensions (no Edge: edge://extensions).
+3. Ative "Modo do desenvolvedor" (canto superior direito).
+4. Clique em "Carregar sem compactação" e escolha a pasta extraída
+   (a que tem o arquivo manifest.json dentro).
+5. Abra (ou recarregue) a lista de lobbies da Gamers Club, logado na sua conta.
+
+Configuração (uma vez só)
+-------------------------
+Clique no ícone da extensão (fixe o ícone pelo quebra-cabeça da barra do Chrome):
+
+- Chave Steam Web API: necessária para horas de CS2, idade da conta e bans.
+  Crie a sua em https://steamcommunity.com/dev/apikey (qualquer domínio serve,
+  ex.: localhost), cole no campo e clique em Salvar. Cada pessoa usa a própria chave.
+  Sem ela o plugin funciona, mas nenhuma sala fica verde: aparecem como
+  "Provável boa", porque as contas não foram checadas.
+- Chave API CSRep: opcional.
+
+O que aparece
+-------------
+- Em cada sala adversária completa: veredito (Boa para desafiar, Arriscada,
+  Evitar, Armadilha, Possível smurf...), diferença de nível, K/D e força, se
+  já jogamos contra eles, a chance de vitória e os mapas: VANTAGEM (os 3
+  mapas em que levamos mais vantagem contra ela) e DELES (o mapa que mais
+  jogam, o pior mapa deles e os mapas para vetar).
+- Painel no canto inferior direito: lista das salas, "Nossos mapas" e as
+  chaves "Só lobbies completas" e "Avisar sala boa" (notificação do Chrome).
+- Passe o mouse sobre um jogador para ver o cartão dele: nível de jogo, K/D,
+  última partida, forma e a taxa de vitórias em cada mapa.
+- Botão DM no popup (e no painel): servidores de DM da GC e do WarmupServer
+  (São Paulo) que têm vaga agora. "Entrar" abre o CS2 e já conecta no
+  servidor; "Copiar" copia o connect para colar no console. Funciona em
+  qualquer aba.
+
+Atualizar para uma versão nova
+------------------------------
+Substitua os arquivos da pasta pelos do .zip novo, vá em chrome://extensions,
+clique no botão de recarregar da extensão e recarregue a aba da GC.
+As chaves e o histórico salvos continuam.

@@ -1,0 +1,78 @@
+﻿<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GC Analisador</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div class="mark">GC</div>
+      <div class="top-text"><h1>Analisador de lobbies</h1><p id="message" role="status">Procurando lobbies…</p></div>
+      <button id="open-dashboard" class="ghost" type="button" title="Abrir painel em uma aba">Painel ↗</button>
+      <button id="toggle-dm" class="ghost" type="button" aria-expanded="false" aria-controls="dm" title="Servidores DM com vaga">DM</button>
+      <button id="toggle-settings" class="ghost icon" type="button" aria-expanded="false" aria-controls="settings" title="Configurações" aria-label="Configurações">⚙</button>
+    </header>
+    <div id="progress" class="progress" hidden><i></i></div>
+
+    <div id="analysis">
+      <section id="baseline" class="panel own" aria-label="Sua lobby">
+        <div class="own-head">
+          <label for="own-lobby" class="panel-label">Sua lobby</label>
+          <select id="own-lobby"><option value="">Selecione sua lobby</option></select>
+        </div>
+        <div id="own-stats"></div>
+        <div id="own-roster"></div>
+        <details class="inline"><summary>Minha lobby não aparece</summary>
+          <label for="own-players">Links ou IDs GC da sua equipe, um por linha</label>
+          <textarea id="own-players" rows="4" placeholder="https://gamersclub.com.br/player/123456"></textarea>
+          <button id="save-own-players" type="button">Salvar minha equipe</button>
+        </details>
+      </section>
+
+      <section id="recommendation" class="banner" hidden aria-live="polite"></section>
+
+      <div class="list-head">
+        <h2>Adversários</h2>
+        <span class="legend"><i class="dot good"></i>vantagem nossa <i class="dot bad"></i>vantagem deles</span>
+      </div>
+      <section id="results" aria-label="Lobbies adversárias"></section>
+      <section id="accuracy" class="panel accuracy" aria-label="Acertos do analisador"></section>
+    </div>
+
+    <section id="dm" class="panel dm" aria-label="Servidores DM com vaga" hidden>
+      <div class="dm-head"><h2 class="panel-label">Servidores DM com vaga</h2><button id="dm-refresh" class="ghost" type="button" title="Atualizar agora">Atualizar</button></div>
+      <div id="dm-list" class="dm-list"></div>
+      <p id="dm-status" class="hint" role="status">Buscando servidores…</p>
+    </section>
+
+    <section id="settings" class="settings" hidden aria-label="Configurações">
+      <h2 class="settings-title">Configurações</h2>
+      <div class="setting">
+        <label for="steam-key">Chave Steam Web API</label>
+        <p class="hint">Necessária para horas de CS2, idade da conta e bans. <a href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noopener noreferrer">Obter chave</a></p>
+        <div class="field-row"><input id="steam-key" type="password" autocomplete="off" placeholder="32 caracteres" maxlength="32"><button id="save-steam-key" type="button">Salvar</button></div>
+        <p id="steam-key-message" class="hint" role="status"></p>
+      </div>
+      <div class="setting">
+        <label for="csrep-key">Chave API CSRep (opcional)</label>
+        <div class="field-row"><input id="csrep-key" type="password" autocomplete="off" placeholder="X-API-Key"><button id="save-csrep-key" type="button">Salvar</button></div>
+        <p id="csrep-key-message" class="hint" role="status"></p>
+      </div>
+      <div class="setting">
+        <label>Diagnóstico</label>
+        <p class="hint">Gera um relatório sem senhas, cookies, nomes ou IDs.</p>
+        <button id="diagnose" type="button" class="secondary">Verificar acesso</button>
+        <p id="diagnostic-message" class="hint" role="status"></p>
+        <textarea id="diagnostic-output" rows="8" readonly hidden aria-label="Relatório de diagnóstico"></textarea>
+        <button id="copy-diagnostic" type="button" class="secondary" hidden>Copiar relatório</button>
+      </div>
+    </section>
+  </main>
+  <script src="core.js"></script>
+  <script src="card.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

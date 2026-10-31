@@ -1,0 +1,25 @@
+body.dashboard { width: auto; max-height: none; min-height: 100vh; font-size: 15px; }
+.dashboard main { max-width: 1600px; margin: auto; padding: 24px 28px; }
+.dashboard .top { margin-bottom: 18px; }
+.dashboard .top h1 { font-size: 22px; }
+.dashboard #message { font-size: 13px; }
+.dashboard-layout { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; align-items: start; }
+.dashboard-sidebar { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; scrollbar-width: thin; }
+.dashboard-content { min-width: 0; }
+.dashboard .banner { margin-top: 0; margin-bottom: 14px; }
+.dashboard .list-head { margin-top: 0; }
+.dashboard .list-head input { width: 260px; }
+.dashboard #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; align-items: start; }
+.dashboard .card { margin: 0; }
+.dashboard .progress { margin: -10px 0 16px; }
+.dashboard .card-head h3 { font-size: 15px; }
+.dashboard .player > summary { padding: 8px 4px; }
+.dashboard .empty { grid-column: 1 / -1; }
+@media (max-width: 900px) {
+  .dashboard main { padding: 16px; }
+  .dashboard-layout { grid-template-columns: 1fr; }
+  .dashboard-sidebar { position: static; max-height: none; }
+  .dashboard .list-head { flex-wrap: wrap; }
+  .dashboard .list-head input { width: 100%; }
+  .dashboard #results { grid-template-columns: 1fr; }
+}
