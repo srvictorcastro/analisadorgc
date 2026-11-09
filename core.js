@@ -229,21 +229,24 @@
     const pool = new Set(recent);
     return recent.length >= 30 && pool.size >= 5 ? pool : null;
   }
-  // The map advice as data, for the room strip: our 3 best maps against the room (edge in percentage points, both
-  // win rates), the room's most played and worst maps, and the maps to veto. ownKnown: the user's team has map history.
+  // Every eligible map is ordered from the best matchup for us to the worst. The room's strongest map is separate.
   const mapFigure = entry => entry ? { map: entry.map, winRate: entry.winRate, matches: entry.matches } : null;
+  const mapEdgeFigure = entry => ({ map: entry.map, edge: Math.round(entry.edge * 100),
+    ours: mapFigure(entry.ours), theirs: mapFigure(entry.theirs) });
   function mapPlan(lobby) {
-    return { advantage: (lobby.mapAdvantage || []).map(entry => ({ map: entry.map, edge: Math.round(entry.edge * 100),
-      ours: mapFigure(entry.ours), theirs: mapFigure(entry.theirs) })),
-      theirMost: mapFigure(lobby.maps?.most), theirWorst: mapFigure(lobby.maps?.worst), veto: lobby.mapVeto || [],
+    return { advantage: (lobby.mapAdvantage || []).map(mapEdgeFigure),
+      playOrder: (lobby.mapOrder || lobby.mapAdvantage || []).map(mapEdgeFigure),
+      theirBest: mapFigure(lobby.maps?.best), theirMost: mapFigure(lobby.maps?.most), theirWorst: mapFigure(lobby.maps?.worst), veto: lobby.mapVeto || [],
       ownKnown: lobby.ownMapsKnown === true };
   }
   // Short map lines shared by the floating panel, the popup and the strip's tooltip.
   function mapNotes(lobby, own) {
     const plan = mapPlan(lobby);
     const notes = [];
-    if (plan.advantage.length) notes.push(`Vantagem: ${plan.advantage.map(entry => `${entry.map} +${entry.edge}`).join(", ")}`);
-    else if (own && plan.ownKnown && lobby.maps) notes.push("Vantagem: nenhum mapa");
+    if (plan.playOrder.length) notes.push(`Jogar (melhor → pior): ${plan.playOrder.map((entry, index) =>
+      `${index + 1}. ${entry.map} ${entry.edge > 0 ? "+" : entry.edge < 0 ? "−" : "±"}${Math.abs(entry.edge)}`).join(", ")}`);
+    else if (own && plan.ownKnown && lobby.maps) notes.push("Jogar: sem histórico suficiente para ordenar");
+    if (plan.theirBest) notes.push(`Melhor deles: ${plan.theirBest.map} ${plan.theirBest.winRate}% (${plan.theirBest.matches} registros)`);
     const theirs = [plan.theirMost && `mais jogam ${plan.theirMost.map} ${plan.theirMost.winRate}%`,
       plan.theirWorst && plan.theirWorst.map !== plan.theirMost?.map && `pior ${plan.theirWorst.map} ${plan.theirWorst.winRate}%`].filter(Boolean);
     if (theirs.length) notes.push(`Deles: ${theirs.join(", ")}`);
@@ -252,13 +255,16 @@
     return notes;
   }
   const ROLES = { entry_fragger: "Entry fragger", entry: "Entry fragger", awper: "AWP", awp: "AWP", sniper: "AWP",
-    support: "Suporte", suporte: "Suporte", lurker: "Lurker", igl: "IGL", in_game_leader: "IGL", rifler: "Rifler", anchor: "Âncora" };
-  // /api/player-card/{id} → verified, isPrime, mainRole and the month's KDR/ADR/KAST%.
+    support: "Suporte", suporte: "Suporte", lurker: "Lurker", igl: "IGL", in_game_leader: "IGL", rifler: "Rifler", anchor: "Âncora",
+    beginner: "Iniciante" };
+  // /api/player-card/{id} → level, verified, isPrime, mainRole and the month's KDR/ADR/KAST%.
   function parsePlayerCard(data) {
     if (!data || typeof data !== "object") return null;
     const flag = value => typeof value === "boolean" ? value : value === 1 || value === "1" ? true : value === 0 || value === "0" ? false : null;
     const role = String(data.mainRole?.role ?? "").toLowerCase();
-    return { verified: flag(data.verified), prime: flag(data.isPrime), calibrating: flag(data.isCalibrating),
+    const level = number(data.level);
+    return { level: Number.isInteger(level) && level >= 1 && level <= 100 ? level : null,
+      verified: flag(data.verified), prime: flag(data.isPrime), calibrating: flag(data.isCalibrating),
       subscription: typeof data.subscription === "string" && data.subscription ? data.subscription.slice(0, 20) : null,
       role: ROLES[role] || (role ? role.replace(/_/g, " ").slice(0, 24) : null), stats: readStats(data.stats) };
   }
@@ -310,8 +316,9 @@
       levelCount: levels.length,
       kd: withStats.length && deaths > 0 ? kills / deaths : null,
       kdCount: withStats.length,
-      // "Força": the room's average Nível de jogo (0–100), once all but one player have one (at least 3).
-      strength: scores.length && scores.length >= Math.max(3, players.length - 1)
+      // "Força": the room's average Nível de jogo (0–100), once all but one player have one (at least 3; a team of
+      // one or two — the user alone, a duo — needs all of them).
+      strength: scores.length && scores.length >= Math.min(players.length, Math.max(3, players.length - 1))
         ? Math.round(scores.reduce((total, score) => total + score, 0) / scores.length) : null
     };
   }
@@ -320,9 +327,16 @@
     const middle = Math.floor(sorted.length / 2);
     return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
   };
+  // CSWatch's account legitimacy (0–100): live, ordinary players scored 65–90, a private library and profile
+  // included, so under 50 is an account worth distrusting.
+  const SHADY_LEGITIMACY = 50;
+  const shadyAccount = player => player.watch?.parts?.account_legitimacy < SHADY_LEGITIMACY;
+  // A FACEIT level this high (Leetify) on a player far below the room's GC level: plays above their GC level.
+  const SMURF_FACEIT = 8;
   // A player far below the rest of the room (e.g. four level 20s and a level 8) drags the average down, so the
   // room looks weaker than it plays. outliers: 6+ levels under the others' median; the room's "core" average leaves
-  // them out. smurfs: 4+ levels under it while fragging like the others (month K/D ≥ 1.1) or on a fresh Steam account.
+  // them out. smurfs: 4+ levels under it while fragging like the others (month K/D ≥ 1.1), on a fresh Steam
+  // account, on an account CSWatch distrusts, or with a high FACEIT level.
   function levelSpread(players, ownAverage = null) {
     const ranked = players.filter(player => Number.isInteger(player.level) && player.level > 0);
     const outliers = [];
@@ -332,9 +346,11 @@
         const gap = median(ranked.filter(other => other !== player).map(other => other.level)) - player.level;
         const kd = player.stats?.kd;
         const fresh = player.steam?.hoursOk === false || player.steam?.ageOk === false;
+        const shady = shadyAccount(player);
+        const faceit = player.leetify?.faceit >= SMURF_FACEIT ? player.leetify.faceit : null;
         if (gap >= 6) outliers.push({ name: player.name, level: player.level, gap });
-        if (gap >= 4 && ((Number.isFinite(kd) && kd >= 1.1) || fresh)) {
-          smurfs.push({ name: player.name, level: player.level, gap, kd: Number.isFinite(kd) ? kd : null, fresh });
+        if (gap >= 4 && ((Number.isFinite(kd) && kd >= 1.1) || fresh || shady || faceit)) {
+          smurfs.push({ name: player.name, level: player.level, gap, kd: Number.isFinite(kd) ? kd : null, fresh, shady, faceit });
         }
       }
     }
@@ -343,11 +359,39 @@
     const coreDifference = coreAverage !== null && ranked.length === players.length && Number.isFinite(ownAverage) ? coreAverage - ownAverage : null;
     return { outliers, smurfs, coreAverage, coreDifference, trap: outliers.length > 0 && coreDifference !== null && coreDifference >= 0 };
   }
+  // A premade room: the largest group of its players linked by Leetify's "queues with" lists (5+ recent matches
+  // together; one player with a public list is enough to link the others). 3+ is a premade, which plays better
+  // together than each player's numbers say.
+  function premadeSize(players) {
+    const index = new Map(players.map((player, i) => [String(player.steamId || ""), i]).filter(([id]) => /^\d{17}$/.test(id)));
+    const parent = players.map((_, i) => i);
+    const find = i => parent[i] === i ? i : (parent[i] = find(parent[i]));
+    players.forEach((player, i) => {
+      for (const mate of player.leetify?.mates || []) if (index.has(mate)) parent[find(i)] = find(index.get(mate));
+    });
+    const sizes = new Map();
+    players.forEach((_, i) => sizes.set(find(i), (sizes.get(find(i)) || 0) + 1));
+    const largest = Math.max(0, ...sizes.values());
+    return largest >= 3 ? largest : null;
+  }
+  function recentTeamForm(players) {
+    const seen = new Set();
+    const results = players.flatMap(player => (player.form || []).filter(match => {
+      if (typeof match.won !== "boolean") return false;
+      if (match.id != null) {
+        if (seen.has(String(match.id))) return false;
+        seen.add(String(match.id));
+      }
+      return true;
+    }));
+    return results.length >= 10 ? (results.filter(match => match.won).length + 5) / (results.length + 10) : null;
+  }
   function compareLobbies(lobbies, ownRoomId) {
     const own = lobbies.find(lobby => lobby.roomId === ownRoomId);
     const ownSummary = own ? summarizeLobby(own.players) : null;
     const pool = activeMapPool(lobbies.flatMap(lobby => lobby.players));
     const ownMaps = own ? teamMaps(own.players, pool, 1) : null;
+    const ourForm = own ? recentTeamForm(own.players) : null;
     const candidates = lobbies.filter(lobby => lobby.roomId !== ownRoomId).map(lobby => {
       const summary = summarizeLobby(lobby.players);
       const maps = teamMaps(lobby.players, pool);
@@ -360,8 +404,11 @@
       const kdDifference = own && ownSummary.kdCount === own.players.length && summary.kdCount === lobby.players.length &&
         ownSummary.kd !== null && summary.kd !== null ? summary.kd - ownSummary.kd : null;
       const strengthDifference = Number.isFinite(summary.strength) && Number.isFinite(ownSummary?.strength) ? summary.strength - ownSummary.strength : null;
-      return { ...lobby, summary, levelDifference, kdDifference, strengthDifference, maps, mapPick, mapAdvantage, mapVeto: mapVeto(ownMaps, maps, mapAdvantage),
-        ownMapsKnown: Boolean(ownMaps),
+      const theirForm = recentTeamForm(lobby.players);
+      const formDifference = Number.isFinite(ourForm) && Number.isFinite(theirForm) ? theirForm - ourForm : null;
+      return { ...lobby, summary, levelDifference, kdDifference, strengthDifference, formDifference, maps, mapPick, mapAdvantage,
+        mapOrder: edges, mapVeto: mapVeto(ownMaps, maps, mapAdvantage),
+        ownMapsKnown: Boolean(ownMaps), premade: premadeSize(lobby.players),
         spread: levelSpread(lobby.players, comparable ? ownSummary.averageLevel : null),
         relative: levelDifference === null ? "unknown" : levelDifference < 0 ? "weaker" : levelDifference > 0 ? "stronger" : "equal" };
     });
@@ -379,9 +426,16 @@
     if (lobby.spread?.trap || lobby.spread?.smurfs.length) return "not-recommended";
     if (lobby.players.some(player => !hoursPass(player.steam) || !agePass(player.steam) ||
       player.steam?.vacBanned !== false || player.steam?.gameBans !== 0)) return "unknown";
-    return lobby.levelDifference < 0 && lobby.kdDifference <= 0 && !(lobby.strengthDifference >= STRONGER_BY)
+    return inLevelWindow(lobby.levelDifference) && lobby.kdDifference <= 0 && !(lobby.strengthDifference >= STRONGER_BY)
       ? "recommended" : "not-recommended";
   }
+  // The GC ranking pays by the level gap: beating a room far below the user's team earns almost nothing and losing
+  // to it costs a lot. So the room worth challenging averages about one level below or above the team; the
+  // averages have decimals, so "one level" is anything under 1.5 (it rounds to 0 or 1).
+  const LEVEL_WINDOW = 1.5;
+  // A K/D gap under this is noise between two teams (one or two kills a match).
+  const KD_MARGIN = 0.1;
+  const inLevelWindow = gap => Number.isFinite(gap) && gap > -LEVEL_WINDOW && gap < LEVEL_WINDOW;
   // A room whose "Força" (average Nível de jogo, 0–100) is this much above the user's team plays better than its
   // level and K/D say, so it is never "Boa para desafiar". First guess, to tune with real rooms.
   const STRONGER_BY = 5;
@@ -394,6 +448,21 @@
     if (hoursPass(steam) && agePass(steam)) return "pass";
     return "pending";
   }
+  function accountAlerts(player) {
+    const steam = player.steam || {};
+    const rep = player.rep || {};
+    const alerts = [];
+    if (steam.hoursOk === false) alerts.push(Number.isFinite(steam.hours)
+      ? `${Math.round(steam.hours)} h de CS2 (critério: mais de 1.000 h)` : "horas de CS2 abaixo do critério");
+    if (steam.ageOk === false) alerts.push(Number.isFinite(steam.ageDays)
+      ? `conta Steam com ${steam.ageDays} dias (mínimo: 365)` : "conta Steam recente");
+    if (steam.vacBanned || rep.vacBan) alerts.push("banimento VAC informado");
+    if (steam.gameBans > 0 || rep.gameBan) alerts.push(steam.gameBans > 0
+      ? `${steam.gameBans} banimento${steam.gameBans > 1 ? "s" : ""} em jogo` : "banimento em jogo informado");
+    if (rep.faceitBan) alerts.push("banimento FACEIT informado");
+    if (player.watch?.flagged) alerts.push("sinalização no CSWatch");
+    return alerts;
+  }
   const decimal = (value, digits) => value.toFixed(digits).replace(".", ",");
   const delta = (label, value, digits = 2) => Number.isFinite(value) ? `${label} ${value > 0 ? "+" : ""}${decimal(value, digits)}` : null;
   const historyText = history => history ? `Já enfrentamos: ${history.wins}V ${history.matches - history.wins}D` : null;
@@ -403,66 +472,105 @@
   // already shows (alerts, smurfs, players dragging the average).
   function challengeVerdict(lobby, own) {
     const figures = new Set([delta("Nível", lobby.levelDifference, 1), delta("K/D", lobby.kdDifference),
-      delta("Força", lobby.strengthDifference, 0), historyText(lobby.history)]);
+      delta("Nota do time", lobby.strengthDifference, 0), historyText(lobby.history)]);
     const verdict = baseVerdict(lobby, own);
     return { ...verdict, notes: verdict.reasons.filter(reason => !figures.has(reason)) };
   }
   function baseVerdict(lobby, own) {
     if (lobby.players.some(player => !player.stats && !player.error)) return { tone: "loading", label: "Analisando…", reasons: [] };
+    // A failed player is retried shortly; meanwhile the strip says why there's no verdict.
+    const failed = lobby.players.filter(player => player.error && !player.stats);
+    if (failed.length) return { tone: "neutral", label: "Sem dados", reasons: [`${failed.length} jogador${failed.length > 1 ? "es" : ""} sem dados: ${failed[0].error}`] };
     if (!own) return { tone: "neutral", label: "Sem sua lobby", reasons: ["Escolha sua lobby no plugin"] };
     const level = lobby.levelDifference;
     const kd = lobby.kdDifference;
-    const deltas = [delta("Nível", level, 1), delta("K/D", kd), delta("Força", lobby.strengthDifference, 0),
+    const deltas = [delta("Nível", level, 1), delta("K/D", kd), delta("Nota do time", lobby.strengthDifference, 0),
       historyText(lobby.history)].filter(Boolean);
-    const flagged = lobby.players.filter(player => accountState(player) === "fail").length;
-    if (flagged) return { tone: "bad", label: "Evitar", reasons: [`${flagged} conta${flagged > 1 ? "s" : ""} com alerta`, ...deltas] };
+    const flagged = lobby.players.filter(player => accountState(player) === "fail");
+    if (flagged.length) return { tone: "bad", label: "Evitar", reasons: [
+      `${flagged.length} conta${flagged.length > 1 ? "s" : ""} com alerta: ${flagged.map(player =>
+        `${String(player.name || player.id || "Jogador")} (${accountAlerts(player).join("; ") || "critério de conta não atendido"})`).join(" · ")}`,
+      ...deltas] };
     const spread = lobby.spread || { outliers: [], smurfs: [] };
-    const smurfs = spread.smurfs.map(player =>
-      `${player.name} nv ${player.level} ${player.kd !== null && player.kd >= 1.1 ? `com K/D ${decimal(player.kd, 2)}` : "com conta nova"}`);
+    const smurfs = spread.smurfs.map(player => `${player.name} nv ${player.level} ${player.kd !== null && player.kd >= 1.1 ? `com K/D ${decimal(player.kd, 2)}`
+      : player.faceit ? `com FACEIT ${player.faceit}` : player.shady ? "com conta suspeita" : "com conta nova"}`);
     if (smurfs.length) return { tone: "bad", label: "Possível smurf", reasons: [...smurfs, ...deltas] };
     const dragging = spread.outliers.map(player => `${player.name} nv ${player.level} puxa a média`);
     const withoutThem = delta(spread.outliers.length > 1 ? "Sem eles: nível" : "Sem ele: nível", spread.coreDifference, 1);
     if (spread.trap) return { tone: "bad", label: "Armadilha", reasons: [...dragging, withoutThem, delta("K/D", kd)].filter(Boolean) };
     if (dragging.length) deltas.push(...dragging, ...(withoutThem ? [withoutThem] : []));
-    if (lobby.status === "recommended") return { tone: dragging.length ? "warn" : "good", label: dragging.length ? "Boa, com cuidado" : "Boa para desafiar", reasons: deltas };
+    if (lobby.premade) deltas.push(`Premade: ${lobby.premade} jogam juntos`);
+    const careful = dragging.length > 0 || Boolean(lobby.premade);
+    if (lobby.status === "recommended") return { tone: careful ? "warn" : "good", label: careful ? "Boa, com cuidado" : "Boa para desafiar", reasons: deltas };
     if (!Number.isFinite(level) || !Number.isFinite(kd)) return { tone: "neutral", label: "Sem comparação", reasons: ["Dados incompletos de algum jogador"] };
-    if (level >= 0 && kd > 0) return { tone: "bad", label: "Evitar", reasons: ["Mais forte", ...deltas] };
-    if (level > 0 || kd > 0) return { tone: "warn", label: "Arriscada", reasons: [level > 0 ? "Nível maior" : "K/D maior", ...deltas] };
+    // "Evitar" needs a real margin: a K/D 0.10+ higher or a Força 5+ higher, at the same level or above. A hair
+    // above on both (Nv +0.2, K/D +0.03) is an even room, not a stronger one.
+    if (level >= 0 && (kd >= KD_MARGIN || lobby.strengthDifference >= STRONGER_BY)) return { tone: "bad", label: "Evitar", reasons: ["Mais forte", ...deltas] };
+    if (level <= -LEVEL_WINDOW) return { tone: "warn", label: "Muito abaixo", reasons: ["Ganha pouco ponto e perde muito", ...(kd >= KD_MARGIN ? ["K/D maior"] : []), ...deltas] };
+    if (level >= LEVEL_WINDOW) return { tone: "warn", label: "Arriscada", reasons: ["Nível bem acima", ...deltas] };
+    if (kd >= KD_MARGIN) return { tone: "warn", label: "Arriscada", reasons: ["K/D maior", ...deltas] };
     if (lobby.strengthDifference >= STRONGER_BY) return { tone: "warn", label: "Arriscada", reasons: ["Jogam melhor que o nível", ...deltas] };
-    if (level === 0) return { tone: "warn", label: "Equilibrada", reasons: deltas };
+    if (kd > 0) return { tone: "warn", label: "Equilibrada", reasons: ["K/D quase igual", ...deltas] };
     const pending = lobby.players.filter(player => accountState(player) === "pending");
     const noKey = pending.length > 0 && pending.every(player => player.steam?.noKey);
-    return { tone: "warn", label: "Provável boa", reasons: [...deltas, noKey ? "Sem chave Steam: contas não checadas" : `Steam sem dados (${pending.length})`] };
+    const checking = pending.filter(player => player.steam?.pending).length;
+    return { tone: "warn", label: "Provável boa", reasons: [...deltas, noKey ? "Sem chave Steam: contas não checadas"
+      : checking ? `Checando contas na Steam (${checking})` : `Steam sem dados (${pending.length})`] };
   }
-  // Chance that the user's team beats a room, 0–100: a logistic curve over the gaps in average level (GC's own
-  // ranking; a possible smurf counts at the level of the others) and Força (how they actually play, two months). A team one level above wins about 55%; ten points of
-  // Força add about the same again. Kept between 15 and 85%: a GC match is never a sure thing. First guess, to check
-  // against the hit-rate results (verdictAccuracy's calibration).
-  const CHANCE_PER_LEVEL = 0.2;
-  const CHANCE_PER_STRENGTH = 0.02;
-  function winChance(lobby) {
+  // Model v2 includes the level gap, team play score, two-month K/D and recent form. The latter two have modest
+  // weights because they overlap with the play score. Match results from this model can correct a persistent bias,
+  // but only after 20 verified games and with a strong prior so a short streak cannot swing the prediction.
+  const CHANCE_MODEL_VERSION = 2;
+  const CHANCE_PER_LEVEL = 0.16;
+  const CHANCE_PER_STRENGTH = 0.012;
+  const CHANCE_PER_KD = 0.7;
+  const CHANCE_PER_FORM = 0.35;
+  function chanceCalibration(results) {
+    const samples = (Array.isArray(results) ? results : []).filter(result => result.modelVersion === CHANCE_MODEL_VERSION &&
+      Number.isFinite(result.chance) && typeof result.won === "boolean");
+    return { count: samples.length, residualSum: samples.reduce((sum, result) =>
+      sum + (Number(result.won) - result.chance / 100), 0) };
+  }
+  function winChance(lobby, calibration = null) {
     if (!Number.isFinite(lobby.levelDifference)) return null;
     const strength = Number.isFinite(lobby.strengthDifference) ? lobby.strengthDifference : 0;
+    const kd = Number.isFinite(lobby.kdDifference) ? lobby.kdDifference : 0;
+    const form = Number.isFinite(lobby.formDifference) ? lobby.formDifference : 0;
     const smurfs = lobby.spread?.smurfs || [];
-    const level = lobby.levelDifference + (smurfs.length ? smurfs.reduce((sum, smurf) => sum + (smurf.gap || 0), 0) / lobby.players.length : 0);
-    const edge = -(level * CHANCE_PER_LEVEL + strength * CHANCE_PER_STRENGTH);
-    const value = Math.round(Math.min(85, Math.max(15, 100 / (1 + Math.exp(-edge)))));
-    return { value, tone: value >= 55 ? "good" : value <= 45 ? "bad" : "warn", withStrength: Number.isFinite(lobby.strengthDifference) };
+    const smurfCorrection = smurfs.length && lobby.players?.length ?
+      smurfs.reduce((sum, smurf) => sum + (smurf.gap || 0), 0) / lobby.players.length : 0;
+    const trapCorrection = lobby.spread?.trap && Number.isFinite(lobby.spread.coreDifference) ?
+      Math.max(0, (lobby.spread.coreDifference - lobby.levelDifference) / 2) : 0;
+    const level = lobby.levelDifference + Math.max(smurfCorrection, trapCorrection);
+    const edge = -(level * CHANCE_PER_LEVEL + strength * CHANCE_PER_STRENGTH + kd * CHANCE_PER_KD + form * CHANCE_PER_FORM);
+    const raw = 100 / (1 + Math.exp(-edge));
+    const count = calibration?.count || 0;
+    const adjustment = count >= 20 ? Math.max(-8, Math.min(8, 100 * calibration.residualSum / (40 + count))) : 0;
+    const value = Math.round(Math.min(85, Math.max(15, raw + adjustment)));
+    return { value, tone: value >= 55 ? "good" : value <= 45 ? "bad" : "warn", withStrength: Number.isFinite(lobby.strengthDifference),
+      withKd: Number.isFinite(lobby.kdDifference), withForm: Number.isFinite(lobby.formDifference),
+      calibrated: adjustment !== 0, modelVersion: CHANCE_MODEL_VERSION };
   }
   // The verdict as every view shows it: with the map lines and the win chance, or with how many players are ready
   // while loading.
-  function lobbyVerdict(lobby, own) {
+  function lobbyVerdict(lobby, own, calibration = null) {
     const verdict = challengeVerdict(lobby, own);
-    if (verdict.tone !== "loading") return { ...verdict, maps: mapNotes(lobby, own), chance: own ? winChance(lobby) : null };
+    if (verdict.tone !== "loading") {
+      const chance = own ? winChance(lobby, calibration) : null;
+      if (chance && lobby.players.some(player => accountState(player) === "fail")) chance.accountAlertExcluded = true;
+      return { ...verdict, maps: mapNotes(lobby, own), chance };
+    }
     const ready = lobby.players.filter(player => player.stats || player.error).length;
     return { ...verdict, label: `Analisando ${ready}/${lobby.players.length}`, maps: [] };
   }
-  // Complete rooms with their verdicts, best first, then by win chance; otherwise they keep compareLobbies' order
-  // (weakest first). The popup, the dashboard and the floating panel all list rooms this way.
+  // Complete rooms with their verdicts, best first; within a verdict, rooms in the level window first (a room far
+  // below wins often but pays little), then by win chance; otherwise they keep compareLobbies' order (weakest
+  // first). The popup, the dashboard and the floating panel all list rooms this way.
   const TONE_ORDER = { good: 0, warn: 1, loading: 2, neutral: 3, bad: 4 };
-  function rankLobbies(lobbies, own) {
-    return (lobbies || []).filter(lobby => lobby.players.length >= 5).map(lobby => ({ lobby, verdict: lobbyVerdict(lobby, own) }))
+  function rankLobbies(lobbies, own, calibration = null) {
+    return (lobbies || []).filter(lobby => lobby.players.length >= 5).map(lobby => ({ lobby, verdict: lobbyVerdict(lobby, own, calibration) }))
       .sort((a, b) => TONE_ORDER[a.verdict.tone] - TONE_ORDER[b.verdict.tone] ||
+        Number(inLevelWindow(b.lobby.levelDifference)) - Number(inLevelWindow(a.lobby.levelDifference)) ||
         (b.verdict.chance?.value ?? 0) - (a.verdict.chance?.value ?? 0));
   }
   // Hit rate: every verdict a room gets is logged with the user's team's newest match id at that moment ("after").
@@ -481,7 +589,9 @@
     for (const { lobby, verdict } of ranked) {
       const key = roomKey(lobby.players);
       if (!["good", "warn", "bad"].includes(verdict.tone) || key.split(",").length < 5) continue;
-      const seen = { tone: verdict.tone, label: verdict.label, chance: verdict.chance?.value ?? null, title: lobby.title || "", seenAt: now };
+      const seen = { tone: verdict.tone, label: verdict.label, chance: verdict.chance?.value ?? null,
+        ...(Number.isInteger(verdict.chance?.modelVersion) ? { modelVersion: verdict.chance.modelVersion } : {}),
+        title: lobby.title || "", seenAt: now };
       const entry = kept.find(item => item.key === key);
       if (entry) Object.assign(entry, seen);
       else kept.push({ key, after, ...seen });
@@ -512,8 +622,9 @@
       // The latest sighting before the match is the verdict the team acted on.
       const claims = open.filter(entry => Number(match.id) > entry.after && faced(entry, match)).sort((a, b) => b.seenAt - a.seenAt);
       if (!claims.length) continue;
-      const { tone, label, chance = null, title } = claims[0];
-      settled.push({ matchId: match.id, won: match.won, map: match.map, tone, label, chance, title, at: now });
+      const { tone, label, chance = null, modelVersion, title } = claims[0];
+      settled.push({ matchId: match.id, won: match.won, map: match.map, tone, label, chance,
+        ...(Number.isInteger(modelVersion) ? { modelVersion } : {}), title, at: now });
       done.add(match.id);
       open = open.filter(entry => !claims.includes(entry));
     }
@@ -544,23 +655,26 @@
   function lobbyFacts(lobby) {
     const summary = lobby.summary || {};
     const facts = [];
+    // A room far below isn't in the user's favour for points, so its level gap isn't green.
     if (Number.isFinite(summary.averageLevel)) facts.push({ key: "level", label: "Nv", value: decimal(summary.averageLevel, 1),
-      delta: gap(lobby.levelDifference, 1), tone: favour(lobby.levelDifference) });
+      delta: gap(lobby.levelDifference, 1), tone: lobby.levelDifference <= -LEVEL_WINDOW ? "" : favour(lobby.levelDifference) });
     if (Number.isFinite(summary.kd)) facts.push({ key: "kd", label: "K/D", value: decimal(summary.kd, 2),
       delta: gap(lobby.kdDifference, 2), tone: favour(lobby.kdDifference) });
-    if (Number.isFinite(summary.strength)) facts.push({ key: "strength", label: "Força", value: String(summary.strength),
-      delta: gap(lobby.strengthDifference, 0), tone: favour(lobby.strengthDifference) });
+    if (Number.isFinite(summary.strength)) facts.push({ key: "strength", label: "Nota do time", value: `${summary.strength}/100`,
+      delta: gap(lobby.strengthDifference, 0), tone: favour(lobby.strengthDifference),
+      hint: "Média das notas de jogo (0–100) dos jogadores. Considera K/D e vitórias; ADR, KAST, CSRep e Leetify entram quando disponíveis. A diferença compara esta sala com a sua equipe." });
     const states = lobby.players.map(accountState);
     const flagged = states.filter(state => state === "fail").length;
     const passed = states.filter(state => state === "pass").length;
     if (lobby.players.some(player => player.stats)) facts.push({ key: "accounts", label: "Contas",
       value: flagged ? `${flagged} alerta${flagged > 1 ? "s" : ""}` : `${passed}/${lobby.players.length}`,
       tone: flagged ? "bad" : passed === lobby.players.length ? "good" : "" });
-    // Recent form: wins over everybody's last 10 matches (a match played together counts once per player).
+    // Recent form: up to 10 results per player; a shared match counts once for each player.
     const form = lobby.players.flatMap(player => Array.isArray(player.form) ? player.form : []).filter(match => typeof match?.won === "boolean");
     if (form.length >= 10) {
       const rate = Math.round(form.filter(match => match.won).length / form.length * 100);
-      facts.push({ key: "form", label: "Últ. 10", value: `${rate}%`, tone: rate >= 55 ? "bad" : rate <= 45 ? "good" : "" });
+      facts.push({ key: "form", label: "Forma", value: `${rate}% · ${form.length} registros`,
+        tone: rate >= 55 ? "bad" : rate <= 45 ? "good" : "" });
     }
     // The room's best player by Nível de jogo, with their two-month K/D.
     const best = lobby.players.map(player => ({ player, skill: skillScore(player) })).filter(entry => entry.skill)
@@ -586,7 +700,11 @@
     ["HLTV 2.0", player => player.rep?.stats?.hltv, 0.7, 1.35, 0.2],
     ["ADR", player => [monthly(player, "adr"), player.card?.stats?.adr, player.rep?.stats?.adr].find(Number.isFinite), 55, 100, 0.2],
     ["KAST", player => [monthly(player, "kast"), player.card?.stats?.kast, player.rep?.stats?.kast].find(Number.isFinite), 55, 80, 0.1],
-    ["Vitórias", player => player.stats.wins / player.stats.matches * 100, 35, 65, 0.15]
+    ["Vitórias", player => player.stats.wins / player.stats.matches * 100, 35, 65, 0.15],
+    // Leetify, for players with an account (mostly their GC matches): the rating (−2 to +3 live, 0 = average
+    // impact) and the aim rating (0–100; 68–85 on GC players, 97 for s1mple).
+    ["Leetify", player => player.leetify?.rating, -2, 3, 0.2],
+    ["Mira", player => player.leetify?.aim, 55, 90, 0.1]
   ];
   const SKILL_TIERS = [[80, "Elite"], [65, "Muito bom"], [50, "Bom"], [35, "Médio"], [0, "Fraco"]];
   function skillScore(player) {
@@ -628,5 +746,5 @@
     }
     return [...players.values()];
   }
-  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, winChance, skillScore, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
+  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, chanceCalibration, winChance, skillScore, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
 })(typeof module === "object" && module.exports ? module.exports : globalThis);

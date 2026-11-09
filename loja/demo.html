@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prévia ilustrativa · GC Analisador</title>
+  <link rel="stylesheet" href="../popup.css">
+  <link rel="stylesheet" href="../dashboard.css">
+  <style>.demo-note{margin-bottom:14px;padding:8px 12px;border:1px solid #4c8dff;border-radius:8px;color:#b6ceff;font-size:12px;background:#101d34}</style>
+</head>
+<body class="dashboard">
+  <main>
+    <p class="demo-note">Exemplo ilustrativo · jogadores e resultados fictícios</p>
+    <header class="top"><div class="mark">GC</div><div class="top-text"><h1>Painel de lobbies</h1><p id="message" role="status">Carregando comparação…</p></div></header>
+    <div id="progress" class="progress" hidden><i></i></div>
+    <section id="quick-start" class="quick-start" hidden aria-live="polite"><strong id="quick-start-title"></strong><p id="quick-start-text"></p><button id="quick-start-action" type="button"></button></section>
+    <div class="dashboard-layout">
+      <aside class="dashboard-sidebar">
+        <section id="baseline" class="panel own"><div class="own-head"><label for="own-lobby" class="panel-label">Sua lobby</label><select id="own-lobby"><option value="">Selecione sua lobby</option></select></div><div id="own-stats"></div><div id="own-roster"></div><details class="inline"><summary>Minha lobby não aparece</summary><label for="own-players">Links ou IDs GC</label><textarea id="own-players"></textarea><button id="save-own-players" type="button">Salvar</button></details></section>
+        <section id="accuracy" class="panel accuracy"></section>
+        <details class="settings"><summary>Configurações</summary><label for="steam-key">Chave Steam</label><input id="steam-key"><button id="save-steam-key" type="button">Salvar</button><p id="steam-key-message"></p><label for="csrep-key">Chave CSRep</label><input id="csrep-key"><button id="save-csrep-key" type="button">Salvar</button><p id="csrep-key-message"></p><button id="diagnose" type="button">Verificar acesso</button><p id="diagnostic-message"></p><textarea id="diagnostic-output" hidden></textarea><button id="copy-diagnostic" type="button" hidden>Copiar</button></details>
+      </aside>
+      <section class="dashboard-content"><section id="recommendation" class="banner" hidden></section><div class="list-head"><h2>Adversários</h2><span class="legend"><i class="dot good"></i>vantagem nossa <i class="dot bad"></i>vantagem deles</span><input id="dashboard-search" type="search" placeholder="Buscar lobby ou jogador"></div><section id="results"></section></section>
+    </div>
+  </main>
+  <script src="../core.js"></script>
+  <script src="../card.js"></script>
+  <script src="demo.js"></script>
+  <script src="../popup.js"></script>
+</body>
+</html>

@@ -4,13 +4,15 @@
   const cache = new Map();
   const lobbyPath = /\/(?:lobby|lobbies|ranked|hub)(?:\/|$)/i;
   const profilePath = /^\/(?:player|jogador)\/([^/?#]+)/i;
-  const roomSelector = '[id^="roomCardWrapper-"], [id^="room-card-"], [id^="lobby-card-"], [id^="lobby-"], .sala-card-wrapper, [class*="RoomCardWrapper"], [class*="LobbyCard"]';
+  const roomSelector = '[id^="roomCardWrapper-"], [data-testid="article:lobbyRoomCard"], .LobbyRoom, [id^="room-card-"], [id^="lobby-card-"], [id^="lobby-"], .sala-card-wrapper, [class*="RoomCardWrapper"], [class*="LobbyCard"]';
   const playerSelector = 'a[href*="/player/"], a[href*="/jogador/"], .LobbyPlayerVertical, .sala-lineup-imagem a, .sala-lineup-player a, [data-player-id], [data-playerid], [data-gcid], [id^="trigger-"], img[src*="/avatar/"], img[src*="/players/"]';
   const mineSelector = ".MyRoom, [data-my-room='true'], [data-is-my-room='true']";
-  const titleSelector = '.LobbyRoom__title,h1,h2,h3,h4,[class*="RoomName"],[class*="room-name"],[class*="RoomTitle"],[class*="room-title"],[class*="LobbyName"],[class*="lobby-name"]';
+  const titleSelector = '.CardHeader__title,.LobbyRoom__title,h1,h2,h3,h4,[class*="RoomName"],[class*="room-name"],[class*="RoomTitle"],[class*="room-title"],[class*="LobbyName"],[class*="lobby-name"]';
   const ownSelector = `${mineSelector}, #lobbyContent, [class*="MyRoom"], [class*="my-room"], [class*="OwnRoom"]`;
-  const selfLinkSelector = ["header", "nav", '[class*="Header"]', '[class*="Navbar"]', '[class*="navbar"]']
-    .flatMap(area => [`${area} a[href*="/player/"]`, `${area} a[href*="/jogador/"]`]).join(", ");
+  // The GC header has no profile link any more: the user is found by the avatar in .MainHeader__player.
+  const selfLinkSelector = [...["header", "nav", '[class*="Header"]', '[class*="Navbar"]', '[class*="navbar"]']
+    .flatMap(area => [`${area} a[href*="/player/"]`, `${area} a[href*="/jogador/"]`]), '[class*="MainHeader__player"] img[src*="/avatar/"]'].join(", ");
+  const SELF_ROOM = "self";
   const RECENT_TTL = 10 * 60_000;
   const SLOW_TTL = 6 * 60 * 60_000;
   const STEAM_TTL = 24 * 60 * 60_000;
@@ -22,6 +24,8 @@
   let latestRun = 0;
   let runId = 0;
   let updatedAt = null;
+  let chanceSamples = 0;
+  let calibration = GC.chanceCalibration([]);
   let refreshTimer;
   let chosenRoomId = null;
   let detectedOwnId = null;
@@ -36,10 +40,12 @@
     if (!id && href) {
       try { id = new URL(href, location.href).pathname.match(profilePath)?.[1]; } catch { /* invalid link */ }
     }
-    if (!id) id = element.id?.match(/^trigger-(\d+)$/)?.[1];
-    if (!id) {
+    // A link by nickname (/jogador/nick) is swapped for the numeric id of the trigger or avatar when there is one:
+    // with it the stats come from the API at once instead of waiting for the rate-limited profile page.
+    if (!id || !/^\d+$/.test(id)) {
       const src = element.getAttribute("src") || element.querySelector?.("img[src]")?.getAttribute("src") || "";
-      id = src.match(/\/(?:players\/)?avatar\/(\d{3,})/i)?.[1] || src.match(/\/(?:players|jogador|player)\/(\d{3,})/i)?.[1];
+      id = element.id?.match(/^trigger-(\d+)$/)?.[1] || src.match(/\/(?:players\/)?avatar\/(\d{3,})/i)?.[1] ||
+        src.match(/\/(?:players|jogador|player)\/(\d{3,})/i)?.[1] || id;
     }
     if (!id) return null;
     try { id = decodeURIComponent(id); } catch { return null; }
@@ -49,14 +55,15 @@
     const link = element.matches?.("a") ? null : element.querySelector?.('a[href*="/jogador/"], a[href*="/player/"]');
     const image = element.matches?.("img") ? element : element.querySelector?.("img[alt]");
     const nick = element.querySelector?.('[class*="nickname" i]');
-    const name = [element.getAttribute("data-player-name"), element.getAttribute("title"), element.getAttribute("aria-label"),
-      link?.getAttribute("title"), link?.getAttribute("aria-label"), nick?.textContent, image?.getAttribute("alt"), element.textContent]
+    const name = [element.getAttribute("data-player-name"), image?.getAttribute("alt"), nick?.textContent,
+      element.getAttribute("title"), element.getAttribute("aria-label"), link?.getAttribute("title"),
+      link?.getAttribute("aria-label"), element.textContent]
       .map(value => value?.trim()).find(value => value && !/^\d{1,3}$/.test(value)) || id;
     const playerBox = element.closest(".LobbyPlayerVertical, .sala-lineup-player");
-    const levelText = playerBox?.querySelector(".badge-level-value, .new-badge-level, [data-level]")?.getAttribute("data-level") ||
-      playerBox?.querySelector(".badge-level-value")?.textContent;
+    const badge = playerBox?.querySelector(".badge-level-value, .new-badge-level, [data-level], .LevelBadge__subscriber, .LevelBadge__simple");
+    const levelText = badge?.getAttribute("data-level") || badge?.className?.match(/LevelBadge__(?:subscriber|simple)--(\d+)/)?.[1] || badge?.textContent;
     const level = Number(levelText);
-    return { id, name: name.split(" | KDR:")[0].slice(0, 80), level: Number.isInteger(level) && level >= 1 && level <= 100 ? level : null };
+    return { id, name: name.split(/\s*\||\r?\n/)[0].trim().slice(0, 80), level: Number.isInteger(level) && level >= 1 && level <= 100 ? level : null };
   }
   function playersIn(element) {
     const players = new Map();
@@ -80,6 +87,12 @@
       if (link.closest(roomSelector)) continue;
       const id = playerFrom(link)?.id;
       if (id) return id.toLowerCase();
+    }
+    // The current lobby page exposes PLAYERID in its initial HTML, while its new header may have no profile link.
+    // Read only that numeric marker; never copy the surrounding script or its session data into extension storage.
+    for (const script of document.scripts || []) {
+      const id = script.textContent?.match(/(?:^|[,;\s])PLAYERID\s*=\s*['"]?(\d+)['"]?/i)?.[1];
+      if (id) return id;
     }
     return null;
   }
@@ -159,22 +172,37 @@
     return new Promise((resolve, reject) => {
       chrome.runtime.sendMessage({ type, ...payload }, response => {
         if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-        else if (response?.error) reject(new Error(response.error));
+        else if (response?.error) reject(Object.assign(new Error(response.error), { retryIn: response.retryIn }));
         else resolve(response);
       });
     });
   }
+  // While the GC pauses the plugin (429), a request waits out the pause and asks again, up to 3 times, so a burst
+  // of rooms doesn't leave players without data. pausedUntil shows the wait in the floating panel.
+  let pausedUntil = 0;
+  async function gcRequest(payload, tries = 3) {
+    for (let attempt = 1; ; attempt++) {
+      try { return await request("GC_FETCH", payload); }
+      catch (error) {
+        if (!(error.retryIn > 0) || attempt >= tries) throw error;
+        const wait = Math.min(error.retryIn, 120_000) + 500;
+        pausedUntil = Math.max(pausedUntil, Date.now() + wait);
+        scheduleRepublish();
+        await new Promise(resolve => setTimeout(resolve, wait));
+      }
+    }
+  }
   async function resolveId(player) {
-    const response = await request("GC_FETCH", { path: `/player/${encodeURIComponent(player.id)}`, format: "text" });
+    const response = await gcRequest({ path: `/player/${encodeURIComponent(player.id)}`, format: "text" });
     const id = /^\d+$/.test(player.id) ? player.id : GC.extractPlayerId(response.body);
     if (!id) throw new Error("ID GC indisponível no perfil");
     return { id, steamId: GC.extractSteamId(response.body), level: GC.extractGcLevel(response.body) ?? player.level };
   }
   async function fetchMonth(id, month) {
-    return (await request("GC_FETCH", { path: `/api/box/historyFilterDate/${id}/${month}`, format: "json" })).body;
+    return (await gcRequest({ path: `/api/box/historyFilterDate/${id}/${month}`, format: "json" })).body;
   }
   async function gcJson(path) {
-    return (await request("GC_FETCH", { path, format: "json" })).body;
+    return (await gcRequest({ path, format: "json" })).body;
   }
   // /api/box/init is the profile's Rating box: last match (id, map, stat list), recent form and GC rating.
   // The match scoreboard is the fallback for the last match's kills and deaths.
@@ -229,52 +257,87 @@
     }
     return recent;
   }
-  // Steam (hours, age, bans), CSWatch and CSRep for a player seen for the first time, all at once.
+  // Steam (hours, age, bans), CSWatch, CSRep and Leetify for a player seen for the first time, all at once.
   async function accountChecks(steamId) {
     if (!steamId) return { steam: { hoursOk: null, ageOk: null, reason: "Steam não vinculada no perfil GC" }, watch: { unavailable: true }, rep: { unavailable: true } };
-    const [steam, watch, rep] = await Promise.allSettled([
-      request("STEAM_CHECK", { steamId }), request("CSWATCH_CHECK", { steamId }), request("CSREP_CHECK", { steamId })
+    const [steam, watch, rep, leetify] = await Promise.allSettled([
+      request("STEAM_CHECK", { steamId }), request("CSWATCH_CHECK", { steamId }), request("CSREP_CHECK", { steamId }), request("LEETIFY_CHECK", { steamId })
     ]);
     return { steam: steam.status === "fulfilled" ? steam.value : { hoursOk: null, ageOk: null, reason: steam.reason?.message || "Steam indisponível" },
       watch: watch.status === "fulfilled" ? watch.value : { unavailable: true },
-      rep: rep.status === "fulfilled" ? rep.value : { unavailable: true } };
+      rep: rep.status === "fulfilled" ? rep.value : { unavailable: true },
+      leetify: leetify.status === "fulfilled" && !leetify.value?.unavailable ? leetify.value : null };
   }
-  // A new player: the profile page gives the Steam id and the level. When the id on the page is already the numeric
-  // GC id, the GC stats are fetched alongside it; the Steam-side checks start as soon as the Steam id is known.
+  // A new player with the numeric GC id (every lobby card has it) is shown from the JSON API alone, level included
+  // (player-card). The Steam id is only on the profile page, which the GC rate-limits hard, so it and the Steam-side
+  // checks follow in the background (lookUpSteam). A nickname id (typed by the user) needs the profile page first.
   async function firstLook(player, months) {
-    const early = /^\d+$/.test(player.id) ? recentData(player.id, months) : null;
-    early?.catch(() => {});
+    if (/^\d+$/.test(player.id)) {
+      const recent = await recentData(player.id, months);
+      const result = { ...player, gcId: player.id, level: player.level ?? recent.card?.level ?? null, ...recent, steam: { hoursOk: null, ageOk: null, pending: true } };
+      await request("HISTORY_SAVE", { player: result });
+      lookUpSteam(player, result);
+      return result;
+    }
     const { id, steamId, level } = await resolveId(player);
-    const [checks, recent] = await Promise.all([accountChecks(steamId), early || recentData(id, months)]);
-    const result = { ...player, gcId: id, level, steamId, ...recent, ...checks };
+    const [checks, recent] = await Promise.all([accountChecks(steamId), recentData(id, months)]);
+    const result = { ...player, gcId: id, level, steamId, steamLookedAt: Date.now(), ...recent, ...checks };
     await request("HISTORY_SAVE", { player: result });
     return result;
+  }
+  // Steam id (profile page) and then Steam, CSWatch and CSRep, one player at a time, outside the job pool, so a slow
+  // line of profile pages never holds up the GC stats or the hover card. The background paces the pages. A failure
+  // is retried by the next revalidation; a profile without Steam is asked again a day later (steamLookedAt).
+  const steamLookups = new Set();
+  let steamChain = Promise.resolve();
+  function lookUpSteam(player, base) {
+    const key = player.id.toLowerCase();
+    if (steamLookups.has(key)) return;
+    steamLookups.add(key);
+    steamChain = steamChain.then(async () => {
+      try {
+        const { steamId, level } = await resolveId(player);
+        const checks = await accountChecks(steamId);
+        const current = known.get(key)?.stats ? known.get(key) : base;
+        if (!current?.stats) return;
+        const updated = { ...current, steamId, level: current.level ?? level, steamLookedAt: Date.now(), ...checks };
+        remember(player, updated);
+        await request("HISTORY_SAVE", { player: updated });
+      } catch { /* asked again on the next revalidation */ }
+      finally { steamLookups.delete(key); }
+    });
   }
   // A saved player is shown at once and brought up to date here, every source in parallel: CSRep once a key exists
   // (or for snapshots without its gameplay stats, rep.v < 2); Steam and CSWatch daily, and at once for snapshots
   // taken before restricted playtime was told apart from 0 hours (steam.v < 2); the GC stats every 10 minutes.
   async function revalidate(player, saved, months) {
     const steamId = saved.steamId;
+    if (!steamId && /^\d+$/.test(saved.gcId || saved.id) && !(Date.now() - (saved.steamLookedAt || 0) < STEAM_TTL)) lookUpSteam(player, saved);
     const repDue = Boolean(steamId && (saved.rep?.unavailable || saved.rep?.v !== 2) &&
       (await chrome.storage.local.get("csrepApiKey"))?.csrepApiKey);
     const steamDue = Boolean(steamId && (saved.steam?.v !== 2 || !(Date.now() - (saved.steam?.checkedAt || 0) < STEAM_TTL)));
+    // Snapshots from before CSWatch's breakdown (watch.v 2) and Leetify are completed at once, then daily with Steam.
+    const watchDue = steamDue || Boolean(steamId && saved.watch?.v !== 2);
+    const leetifyDue = steamDue || Boolean(steamId && saved.leetify === undefined);
     const recentDue = saved.dataVersion !== DATA_VERSION || !(Date.now() - (saved.lastMatchCheckedAt || 0) < RECENT_TTL);
-    if (!repDue && !steamDue && !recentDue) return saved;
-    const [rep, steam, watch, recent] = await Promise.allSettled([
+    if (!repDue && !steamDue && !watchDue && !leetifyDue && !recentDue) return saved;
+    const [rep, steam, watch, recent, leetify] = await Promise.allSettled([
       repDue ? request("CSREP_CHECK", { steamId }) : null,
       steamDue ? request("STEAM_CHECK", { steamId }) : null,
-      steamDue ? request("CSWATCH_CHECK", { steamId }) : null,
+      watchDue ? request("CSWATCH_CHECK", { steamId }) : null,
       recentDue ? (async () => {
         const gcId = saved.gcId || (/^\d+$/.test(saved.id) ? saved.id : (await resolveId(player)).id);
         return { gcId, ...await recentData(gcId, months, saved) };
-      })() : null
+      })() : null,
+      leetifyDue ? request("LEETIFY_CHECK", { steamId }) : null
     ]);
     const result = { ...saved };
     let changed = false;
     if (rep.value && !rep.value.unavailable) { result.rep = rep.value; changed = true; }
     // Only a complete Steam answer replaces the saved one.
     if (steam.value?.v === 2 || steam.value?.noKey) { result.steam = steam.value; changed ||= steam.value.v === 2; }
-    if (watch.value && !watch.value.unavailable) result.watch = watch.value;
+    if (watch.value && !watch.value.unavailable) { result.watch = watch.value; changed ||= saved.watch?.v !== 2; }
+    if (leetify.value && !leetify.value.unavailable) { result.leetify = leetify.value; changed = true; }
     if (recent.value) { Object.assign(result, recent.value); changed = true; }
     if (changed) {
       try { await request("HISTORY_SAVE", { player: result }); } catch { /* saved with the next refresh */ }
@@ -349,10 +412,15 @@
     const months = GC.monthKeys();
     const results = await Promise.all(lobbies.map(async lobby => {
       if (!isAnalyzable(lobby)) return { ...lobby, status: "unknown" };
-      const players = await Promise.all(lobby.players.map(player => analyzePlayer(player, months, lobby.mine ? 3 : 1)));
-      return { ...lobby, players, status: GC.assessLobby(players) };
+      return { ...lobby, analyzed: await Promise.all(lobby.players.map(player => analyzePlayer(player, months, lobby.mine ? 3 : 1))) };
     }));
-    return { months, lobbies: results };
+    // The answer waits for the Steam lookups those players started, and carries what they found.
+    for (let chain = null; chain !== steamChain;) await (chain = steamChain);
+    return { months, lobbies: results.map(({ analyzed, ...lobby }) => {
+      if (!analyzed) return lobby;
+      const players = analyzed.map(result => known.get(result.id.toLowerCase()) || result);
+      return { ...lobby, players, status: GC.assessLobby(players) };
+    }) };
   }
   // Your own room is analyzed even before it fills up; other rooms only once they have five players.
   function isAnalyzable(lobby) {
@@ -362,11 +430,15 @@
     const rooms = discover();
     if (manualPlayers.length >= 5) rooms.push({ key: null, roomId: "manual:mine", mine: true, url: null,
       title: "Minha equipe informada", players: manualPlayers });
+    // Without a room of the user's (nor another one chosen), the user alone is the reference, so the rooms still
+    // get a verdict while the user looks around before creating one.
+    const me = !rooms.some(room => room.mine || room.roomId === chosenRoomId) && selfId();
+    if (me) rooms.push({ key: null, roomId: SELF_ROOM, mine: true, url: null, title: "Você (sem lobby)", players: [{ id: me, name: "Você", level: null }] });
     return rooms;
   }
   // A newly created room of yours becomes the reference automatically; a later manual choice still wins.
   function trackOwnRoom(rooms) {
-    const own = rooms.find(room => room.mine && room.roomId !== "manual:mine");
+    const own = rooms.find(room => room.mine && room.roomId !== "manual:mine" && room.roomId !== SELF_ROOM);
     if (!own || own.roomId === detectedOwnId) return;
     detectedOwnId = own.roomId;
     chosenRoomId = own.roomId;
@@ -402,7 +474,8 @@
       return { ...lobby, players, status: GC.assessLobby(players) };
     });
     progress = { total: ids.size, completed: done };
-    return { ...viewFor({ months: GC.monthKeys(), lobbies: merged, loading: done < ids.size }, rooms), progress, updatedAt };
+    return { ...viewFor({ months: GC.monthKeys(), lobbies: merged, loading: done < ids.size }, rooms), progress, updatedAt,
+      chanceSamples, chanceCalibration: calibration };
   }
   // Each player that finishes repaints the page, at most every 300 ms, so rooms fill in one by one.
   let republishTimer = null;
@@ -464,7 +537,12 @@
     const stored = await chrome.storage.local.get(["verdictLog", "verdictResults"]);
     const settled = GC.settleVerdicts(stored?.verdictLog, stored?.verdictResults, data.own.players, rosters);
     const update = { verdictLog: GC.logVerdicts(settled.log, verdictsFor(data), data.own) };
-    if (settled.changed) update.verdictResults = settled.results;
+    if (settled.changed) {
+      update.verdictResults = settled.results;
+      calibration = GC.chanceCalibration(settled.results);
+      chanceSamples = calibration.count;
+      scheduleRepublish();
+    }
     await chrome.storage.local.set(update);
   }
   function publish(data) {
@@ -488,27 +566,29 @@
     .i { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
       background: var(--c); color: #0d1118; font-weight: 800; font-size: 10px; }
     .l { flex: none; color: var(--c); font-weight: 800; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
-    .r { min-width: 0; color: #f5d48a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .reason { color: #f5d48a; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    .bad .reason { -webkit-line-clamp: 3; }
+    .compact-map { color: #9fc7f5; font-weight: 700; }
     .loading .i { animation: p 1s ease-in-out infinite alternate; } @keyframes p { to { opacity: .35; } }
     .f { display: flex; flex-wrap: wrap; gap: 1px 10px; }
     .f span { white-space: nowrap; color: #e8edf5; font-weight: 700; }
     .f small { margin-right: 3px; color: #8a94a6; font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
     .f em { margin-left: 3px; font-style: normal; color: #8a94a6; }
     .f .good em, .f .good.flat { color: #3ddc84; } .f .bad em, .f .bad.flat { color: #ff5c5c; }
-    .m { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 2px 8px; padding-top: 3px;
-      border-top: 1px solid #1f2633; }
-    .mr { display: contents; }
-    .mr b { color: #5aa9ff; font-weight: 800; letter-spacing: .04em; font-size: 10px; }
-    .mr .c { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 9px; min-width: 0; }
-    .mr span { white-space: nowrap; } .mr small { color: #8a94a6; font-weight: 600; }
-    .m .play { color: #3ddc84; font-weight: 700; } .m .play small { color: #3ddc84; font-weight: 800; }
-    .m .veto { color: #ff8a80; } .m .none { color: #8a94a6; }
     .ch { display: flex; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
     .ch small { flex: none; color: #8a94a6; font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
     .ch .bar { position: relative; flex: 1; height: 6px; border-radius: 3px; background: #262e3b; overflow: hidden; }
     .ch .bar i { display: block; height: 100%; border-radius: 3px; background: var(--k); }
     .ch .bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: #0d1118; }
-    .ch b { flex: none; min-width: 30px; text-align: right; color: var(--k); font-weight: 800; }`;
+    .ch b { flex: none; min-width: 30px; text-align: right; color: var(--k); font-weight: 800; }
+    .ch-note { display: block; color: #8a94a6; font-size: 9px; line-height: 1.25; }
+    .skills { margin: 5px 0 2px; font: 600 10px/1.3 system-ui, "Segoe UI", sans-serif; color: #c9d1dc; }
+    .skills-label { display: block; margin-bottom: 3px; color: #8a94a6; font-size: 9px; font-weight: 800; text-align: center; text-transform: uppercase; }
+    .skills-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+    .skills-list .skill-player { min-width: 0; padding: 2px 1px; border: 1px solid #394150; border-radius: 4px; text-align: center; background: #161d26; }
+    .skills-list b { display: block; color: #e8edf5; font-size: 12px; }
+    .skills-list .missing b { color: #8a94a6; }
+    .skills-list small { display: block; overflow: hidden; color: #aab4c3; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }`;
   const painted = new Set();
   function unpaint(card) {
     card.querySelector("[data-gc-verdict]")?.remove();
@@ -516,6 +596,13 @@
     painted.delete(card);
   }
   function placeHost(card, host) {
+    const header = card.querySelector(".CardHeader");
+    if (header) {
+      // The new title sits in a compact flex row; the analysis belongs below the whole header.
+      host.style.cssText = "display:block;margin:4px;max-width:calc(100% - 8px);box-sizing:border-box";
+      header.insertAdjacentElement("afterend", host);
+      return;
+    }
     const title = card.querySelector(".LobbyRoom__title") || card.querySelector(titleSelector);
     if (title && title !== card) {
       host.style.cssText = "display:block;margin:4px 0;max-width:100%;box-sizing:border-box";
@@ -528,60 +615,47 @@
   }
   // The win chance bar (GC.winChance): green from 55%, red up to 45%; the tick marks 50%.
   function chanceBar(chance) {
+    const block = el("div", "chance-block");
     const row = el("span", "ch");
-    row.style.setProperty("--k", TONES[chance.tone]);
-    row.title = `Chance estimada de vitória da sua equipe: ${chance.value}%, pelo nível médio${chance.withStrength ? " e pela Força (dois meses)" : " (Força indisponível)"}. ` +
-      "É uma estimativa: confira nos Acertos do painel se ela bate com os resultados.";
+    row.style.setProperty("--k", chance.accountAlertExcluded ? TONES.neutral : TONES[chance.tone]);
+    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D de dois meses" : ""}${chance.withForm ? " e na forma recente" : ""}. ` +
+      `${chance.calibrated ? "Ajustada pelos resultados anteriores deste modelo. " : "Ainda sem ajuste por resultados suficientes. "}Confira os Acertos do painel.`;
     const bar = el("span", "bar");
     const fill = el("i");
     fill.style.width = `${chance.value}%`;
     bar.append(fill);
-    row.append(el("small", "", "Vitória"), bar, el("b", "", `${chance.value}%`));
+    row.append(el("small", "", chance.accountAlertExcluded ? "Só números" : "Vitória"), bar, el("b", "", `${chance.value}%`));
+    block.append(row, el("small", "ch-note", `Estimativa experimental · ${chance.sampleCount || 0} partida${chance.sampleCount === 1 ? "" : "s"} neste modelo`));
+    return block;
+  }
+  function playerSkills(skills) {
+    const row = el("div", "skills");
+    row.title = "Nível de jogo dos jogadores (0–100)";
+    row.append(el("span", "skills-label", "Nível de jogo por jogador"));
+    const list = el("div", "skills-list");
+    for (const { name, skill } of skills) {
+      const player = el("span", `skill-player${skill ? "" : " missing"}`);
+      player.title = `${name}: ${skill ? `Nível de jogo ${skill.score}/100 · ${skill.tier}${skill.lowSample ? " · amostra pequena" : ""}` : "nível de jogo sem dados suficientes"}`;
+      player.setAttribute("aria-label", player.title);
+      player.append(el("b", "", skill ? String(skill.score) : "—"), el("small", "", name));
+      list.append(player);
+    }
+    row.append(list);
     return row;
   }
-  // The map lines: VANTAGEM, our 3 best maps against the room (edge in points, both win rates on hover); DELES, the
-  // room's most played and worst maps, then the maps to veto.
-  function mapLine(view) {
-    const plan = view.plan;
-    const block = el("div", "m");
-    // Each row: the label, then its items wrapping under each other in the second column.
-    const row = label => {
-      const line = el("div", "mr");
-      const items = el("div", "c");
-      line.append(el("b", "", label), items);
-      block.append(line);
-      return items;
-    };
-    if (!plan) {
-      row("MAPAS").append(el("span", "", view.maps.join(" · ")));
-      return block;
+  function compactMap(view) {
+    if (!view.plan) return null;
+    const line = el("div", "compact-map");
+    const best = view.plan.playOrder?.[0];
+    if (best) {
+      const label = best.edge > 0 ? "Jogar" : best.edge < 0 ? "Menos desfavorável" : "Mais equilibrado";
+      const pick = el("div", "", `${label}: ${best.map} ${best.edge > 0 ? "+" : best.edge < 0 ? "−" : "±"}${Math.abs(best.edge)}`);
+      pick.title = `${best.map}: nós ${best.ours.winRate}% em ${best.ours.matches} registros × eles ` +
+        (best.theirs ? `${best.theirs.winRate}% em ${best.theirs.matches} registros` : "sem registros");
+      line.append(pick);
     }
-    const ours = row("VANTAGEM");
-    for (const entry of plan.advantage) {
-      const chip = el("span", "play", `${entry.map} `);
-      chip.title = `${entry.map}: nós ${entry.ours.winRate}% em ${entry.ours.matches} jogos × eles ` +
-        (entry.theirs ? `${entry.theirs.winRate}% em ${entry.theirs.matches} jogos` : "sem jogos");
-      chip.append(el("small", "", `+${entry.edge}`));
-      ours.append(chip);
-    }
-    if (!plan.advantage.length) ours.append(el("span", "none", plan.ownKnown ? "nenhum mapa" : "sem histórico de mapas da sua equipe"));
-    if (plan.theirMost || plan.theirWorst || plan.veto.length) {
-      const theirs = row("DELES");
-      if (plan.theirMost) {
-        const most = el("span", "", `Mais jogam ${plan.theirMost.map} `);
-        most.title = `${plan.theirMost.matches} jogos somando os jogadores da sala`;
-        most.append(el("small", "", `${plan.theirMost.winRate}%`));
-        theirs.append(most);
-      }
-      if (plan.theirWorst && plan.theirWorst.map !== plan.theirMost?.map) {
-        const worst = el("span", "", `Pior ${plan.theirWorst.map} `);
-        worst.title = `${plan.theirWorst.matches} jogos somando os jogadores da sala`;
-        worst.append(el("small", "", `${plan.theirWorst.winRate}%`));
-        theirs.append(worst);
-      }
-      if (plan.veto.length) theirs.append(el("span", "veto", `Vetar ${plan.veto.join(", ")}`));
-    }
-    return block;
+    if (view.plan.theirBest) line.append(el("div", "", `Melhor deles: ${view.plan.theirBest.map} ${view.plan.theirBest.winRate}%`));
+    return line.children.length ? line : null;
   }
   // view: the verdict plus the room's figures (GC.lobbyFacts) and map plan (GC.mapPlan).
   function paintCard(card, view) {
@@ -603,22 +677,24 @@
       strip.style.setProperty("--c", color);
       const line = el("div", "v");
       line.append(el("span", "i", ICONS[view.tone]), el("span", "l", view.label));
-      if (view.notes.length) line.append(el("span", "r", view.notes.join(" · ")));
       strip.append(line);
+      if (view.notes.length) strip.append(el("div", "reason", view.notes[0]));
       if (view.chance) strip.append(chanceBar(view.chance));
       if (view.facts.length) {
         const facts = el("div", "f");
         for (const fact of view.facts) {
           // The gap carries the colour; a figure without one (accounts, form…) colours its value.
           const chip = el("span", fact.delta ? fact.tone : `${fact.tone} flat`);
+          chip.title = fact.hint || fact.label;
           chip.append(el("small", "", fact.label), fact.value);
           if (fact.delta) chip.append(el("em", "", fact.delta));
           facts.append(chip);
         }
         strip.append(facts);
       }
-      if (view.maps.length) strip.append(mapLine(view));
-      host.shadowRoot.replaceChildren(el("style", "", VERDICT_CSS), strip);
+      const map = compactMap(view);
+      if (map) strip.append(map);
+      host.shadowRoot.replaceChildren(el("style", "", VERDICT_CSS), strip, playerSkills(view.skills));
     }
     if (card.dataset.gcTone !== view.tone) card.dataset.gcTone = view.tone;
     painted.add(card);
@@ -626,7 +702,8 @@
   // Only complete opponent rooms are marked; the user's own room is the reference, not a candidate.
   // Cards are looked up again on every pass, so a card the GC re-created still gets its strip.
   function verdictsFor(data) {
-    return GC.rankLobbies(data?.lobbies, data?.own);
+    return GC.rankLobbies(data?.lobbies, data?.own, data?.chanceCalibration).map(({ lobby, verdict }) => ({ lobby,
+      verdict: { ...verdict, chance: verdict.chance ? { ...verdict.chance, sampleCount: data?.chanceSamples ?? 0 } : null } }));
   }
   // The user's team's best maps, for the panel and the popup.
   function ownMapsText(own) {
@@ -645,12 +722,44 @@
     for (const { lobby, verdict } of verdictsFor(latest)) {
       const card = cardFor(lobby, cards);
       if (!card) continue;
-      targets.set(card, verdict.tone === "loading" ? { ...verdict, notes: [], facts: [], plan: null }
-        : { ...verdict, facts: GC.lobbyFacts(lobby), plan: latest.own ? GC.mapPlan(lobby) : null });
+      const skills = lobby.players.map(player => ({ name: player.name || player.id, skill: GC.skillScore(player) }));
+      targets.set(card, verdict.tone === "loading" ? { ...verdict, notes: [], facts: [], plan: null, skills }
+        : { ...verdict, facts: GC.lobbyFacts(lobby).filter(fact => fact.key === "level" || fact.key === "strength"),
+          plan: latest.own ? GC.mapPlan(lobby) : null, skills });
     }
     for (const card of painted) if (!targets.has(card)) unpaint(card);
     for (const [card, view] of targets) {
       try { paintCard(card, view); } catch { /* the GC is replacing this card; the next pass retries */ }
+    }
+  }
+  // The new GC card uses a vertical flex column: avatar, level, medal. Put each player's two-month K/D
+  // immediately after the level badge, using the same data as the popup and the team comparison.
+  function paintPlayerKds(cards) {
+    for (const card of cards) {
+      for (const slot of card.querySelectorAll("a.LobbyPlayerVertical[href]")) {
+        const id = playerFrom(slot)?.id?.toLowerCase();
+        const level = slot.children[1];
+        if (!id || !level) continue;
+        const stats = known.get(id)?.stats;
+        const kd = Number.isFinite(stats?.kd) && stats.matches > 0 ? stats.kd : null;
+        const value = kd === null ? "—" : kd.toFixed(2);
+        const hue = kd === null ? null : Math.round(120 - Math.min(1, Math.max(0, kd - 0.5)) * 120);
+        const color = hue === null ? "#8a94a6" : `hsl(${hue} 92% 68%)`;
+        let host = slot.querySelector("[data-gc-player-kd]");
+        if (host?.dataset.gcPlayerKd === value) continue;
+        if (!host) {
+          host = document.createElement("span");
+          host.dataset.gcPlayerKd = "";
+          host.style.cssText = "display:block;flex:none;width:100%;text-align:center;pointer-events:none";
+          host.attachShadow({ mode: "open" });
+          level.insertAdjacentElement("afterend", host);
+        }
+        host.dataset.gcPlayerKd = value;
+        host.title = `K/D médio dos dois últimos meses: ${value}${stats?.matches ? ` (${stats.matches} partidas)` : ""}`;
+        const badge = el("span", "badge");
+        badge.append(el("small", "", "K/D"), el("b", "", value));
+        host.shadowRoot.replaceChildren(el("style", "", `:host{all:initial;display:block;text-align:center;pointer-events:none}.badge{display:grid;place-items:center;box-sizing:border-box;width:calc(100% - 2px);margin:auto;padding:2px 1px;border:1px solid ${color};border-radius:4px;background:#111a25;box-shadow:0 0 ${kd !== null && kd >= 1.2 ? 8 : 4}px color-mix(in srgb,${color} 35%,transparent)}small{color:#aab4c3;font:700 7px/1 system-ui,sans-serif}b{color:${color};font:800 12px/1.1 system-ui,sans-serif;font-variant-numeric:tabular-nums}`), badge);
+      }
     }
   }
   // The GC rewrites the cards' style attribute on its updates, which wiped inline styles. So cards only get data
@@ -688,6 +797,7 @@
     ensurePageStyle();
     const cards = roomCards();
     paintCards(cards);
+    paintPlayerKds(cards);
     const hidden = applyFilter(cards);
     if (hidden !== hiddenCount) {
       hiddenCount = hidden;
@@ -742,6 +852,7 @@
     .map { color: #9fc7f5; font-size: 11px; }
     .empty { margin: 0; padding: 10px; color: #8a94a6; border-top: 1px solid #1f2633; }
     .note { margin: 0; padding: 7px 10px; border-top: 1px solid #1f2633; border-left: 3px solid #f5b942; color: #f5d48a; font-size: 11px; }
+    .explain { margin: 0; padding: 6px 10px; border-top: 1px solid #1f2633; color: #aab4c3; font-size: 10px; }
     .foot { display: flex; gap: 6px; padding: 7px 8px; border-top: 1px solid #1f2633; background: #0c1017; }
     .opt { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 6px; border: 0; border-radius: 6px;
       background: none; color: #aab4c3; font-size: 11px; cursor: pointer; white-space: nowrap; }
@@ -757,7 +868,8 @@
     .ch .bar { position: relative; flex: 1; height: 6px; border-radius: 3px; background: #262e3b; overflow: hidden; }
     .ch .bar i { display: block; height: 100%; border-radius: 3px; background: var(--k); }
     .ch .bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: #0d1118; }
-    .ch b { flex: none; min-width: 30px; text-align: right; color: var(--k); font-weight: 800; }`;
+    .ch b { flex: none; min-width: 30px; text-align: right; color: var(--k); font-weight: 800; }
+    .ch-note { display: block; color: #8a94a6; font-size: 9px; line-height: 1.25; }`;
   function el(tag, className, text) {
     const item = document.createElement(tag);
     if (className) item.className = className;
@@ -784,7 +896,11 @@
     const facts = GC.lobbyFacts(lobby).filter(fact => PANEL_FACTS.has(fact.key) && (fact.key !== "accounts" || fact.tone === "bad"));
     if (!facts.length) return null;
     const line = el("span", "facts");
-    for (const fact of facts) line.append(el("span", fact.tone, `${fact.label} ${fact.delta ?? fact.value}`));
+    for (const fact of facts) {
+      const item = el("span", fact.tone, fact.key === "strength" ? `${fact.label} ${fact.value}${fact.delta ? ` (${fact.delta})` : ""}` : `${fact.label} ${fact.delta ?? fact.value}`);
+      item.title = fact.hint || fact.label;
+      line.append(item);
+    }
     return line;
   }
   function updatedText(time) {
@@ -828,8 +944,10 @@
     const counted = latest?.progress;
     const count = el("span", good ? "count" : "count zero", String(good));
     count.title = `${good} sala${good === 1 ? "" : "s"} boa${good === 1 ? "" : "s"} para desafiar`;
+    // No countdown: the panel only repaints when players finish, so a number would freeze.
     head.append(el("span", "title", "Lobbies"), count,
-      el("span", "sum", latest?.loading ? `Analisando${counted?.total ? ` ${counted.completed}/${counted.total}` : "…"}` :
+      el("span", "sum", latest?.loading && pausedUntil > Date.now() ? "A GC pausou as consultas · retomando sozinho" :
+        latest?.loading ? `Analisando${counted?.total ? ` ${counted.completed}/${counted.total}` : "…"}` :
         [`${rooms.length} completa${rooms.length === 1 ? "" : "s"}`, updatedText(latest?.updatedAt)].filter(Boolean).join(" · ")),
       el("span", "chev", panelOpen ? "▾" : "▴"));
     box.append(head);
@@ -851,6 +969,9 @@
         ours.title = `${ownMaps}\nVitórias por mapa somando o histórico de cada jogador da sua lobby`;
         ours.append(el("b", "", "NOSSOS MAPAS"), el("span", "", ownMaps));
         box.append(ours);
+      }
+      if (rooms.some(({ lobby }) => Number.isFinite(lobby.summary?.strength))) {
+        box.append(el("p", "explain", "Nota do time (0–100) = média do desempenho dos jogadores. O número entre parênteses é a diferença para sua equipe."));
       }
       if (!rooms.length) box.append(el("p", "empty", latest ? "Nenhuma lobby completa na página." : "Procurando lobbies…"));
       else {
@@ -890,10 +1011,19 @@
 
   // Queues every player of the analyzable rooms and repaints as they finish. The rooms can change meanwhile: the
   // next refresh only adds the new players, since finished and running ones are shared through the cache.
+  // A player whose lookup failed is asked again once its error has expired (30 s), without waiting for the room
+  // to change.
+  function retryDue(lobbies) {
+    const months = GC.monthKeys().join(",");
+    return lobbies.some(lobby => lobby.players.some(player => {
+      const id = player.id.toLowerCase();
+      return known.get(id)?.error && !(cache.get(`${id}:${months}`)?.expires > Date.now());
+    }));
+  }
   function refresh(force = false) {
     const { rooms, lobbies, signature } = snapshot();
     // Unchanged rooms are analyzed again once the data is 10 minutes old; a hidden tab waits until it's shown.
-    if (!force && signature === latestSignature && Date.now() - latestRun < RECENT_TTL) return;
+    if (!force && signature === latestSignature && Date.now() - latestRun < RECENT_TTL && !retryDue(lobbies)) return;
     if (!force && document.hidden) return;
     if (force) clearFinished();
     latestSignature = signature;
@@ -998,7 +1128,9 @@
     hoverTimer = setTimeout(() => {
       // What's already known shows at once; the fresh data replaces it when it arrives.
       drawTip(found.element, found.player, known.get(found.player.id.toLowerCase()) || null);
-      analyzePlayer(found.player, GC.monthKeys(), 4).then(data => drawTip(found.element, found.player, data));
+      // known may be newer than the job's result (the Steam lookup finishes later).
+      analyzePlayer(found.player, GC.monthKeys(), 4).then(data => drawTip(found.element, found.player,
+        known.get(found.player.id.toLowerCase())?.stats ? known.get(found.player.id.toLowerCase()) : data));
     }, 250);
   }
   function onLeave(event) {
@@ -1176,12 +1308,20 @@
     // Every minute: refresh (a no-op while the data is fresh) and the panel's "há X min".
     setInterval(() => { refresh(); renderPanel(); }, 60_000);
     document.addEventListener?.("visibilitychange", () => { if (!document.hidden) refresh(); });
-    const stored = chrome.storage?.local?.get?.(["ownLobbyId", "ownLobbyPlayers", "onlyCompleteLobbies", "lobbyPanelOpen", "notifyGoodLobby"]);
+    chrome.storage?.onChanged?.addListener((changes, area) => {
+      if (area !== "local" || !changes.verdictResults) return;
+      calibration = GC.chanceCalibration(changes.verdictResults.newValue);
+      chanceSamples = calibration.count;
+      scheduleRepublish();
+    });
+    const stored = chrome.storage?.local?.get?.(["ownLobbyId", "ownLobbyPlayers", "onlyCompleteLobbies", "lobbyPanelOpen", "notifyGoodLobby", "verdictResults"]);
     if (stored?.then) stored.then(value => {
       chosenRoomId = value.ownLobbyId || null;
       onlyComplete = value.onlyCompleteLobbies === true;
       panelOpen = value.lobbyPanelOpen !== false;
       notifyGood = value.notifyGoodLobby === true;
+      calibration = GC.chanceCalibration(value.verdictResults);
+      chanceSamples = calibration.count;
       detectedOwnId = null;
       manualPlayers = Array.isArray(value.ownLobbyPlayers) ? value.ownLobbyPlayers.filter(player =>
         typeof player?.id === "string" && /^[\w-]+$/.test(player.id)).slice(0, 10) : [];

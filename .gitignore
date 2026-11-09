@@ -1,3 +1,4 @@
 outputs/
 dist/
 video-contato.png
+tools/gc-browser/node_modules/

@@ -49,10 +49,15 @@ test("ranks opponent lobbies by average GC level relative to the selected team",
   assert.equal(result.candidates[0].relative, "weaker");
 });
 
-test("recommends a weaker team only when account checks are complete", () => {
+test("recommends a room about one level from the team only when account checks are complete", () => {
   const safe = { hoursOk: true, ageOk: true, vacBanned: false, gameBans: 0 };
-  const lobby = { levelDifference: -2, kdDifference: -0.15, players: Array.from({ length: 5 }, () => ({ steam: safe })) };
+  const lobby = { levelDifference: -1, kdDifference: -0.15, players: Array.from({ length: 5 }, () => ({ steam: safe })) };
   assert.equal(gc.assessRelativeLobby(lobby, { roomId: "mine" }), "recommended");
+  // One level above is as good for points; far below or far above is not.
+  assert.equal(gc.assessRelativeLobby({ ...lobby, levelDifference: 1 }, { roomId: "mine" }), "recommended");
+  assert.equal(gc.assessRelativeLobby({ ...lobby, levelDifference: -1.5 }, { roomId: "mine" }), "not-recommended");
+  assert.equal(gc.assessRelativeLobby({ ...lobby, levelDifference: -3 }, { roomId: "mine" }), "not-recommended");
+  assert.equal(gc.assessRelativeLobby({ ...lobby, levelDifference: 1.5 }, { roomId: "mine" }), "not-recommended");
   assert.equal(gc.assessRelativeLobby({ ...lobby, kdDifference: 0.1 }, { roomId: "mine" }), "not-recommended");
   assert.equal(gc.assessRelativeLobby({ ...lobby, players: [{ steam: { ...safe, hoursOk: null } }, ...lobby.players.slice(1)] }, { roomId: "mine" }), "unknown");
   assert.equal(gc.assessRelativeLobby({ ...lobby, players: [{ steam: { ...safe, vacBanned: true } }, ...lobby.players.slice(1)] }, { roomId: "mine" }), "not-recommended");
@@ -113,20 +118,44 @@ test("parses the current monthly API response shape", () => {
 test("card verdict says whether to challenge a room and why", () => {
   const steamOk = { hoursOk: true, ageOk: true, vacBanned: false, gameBans: 0 };
   const room = (overrides, players = Array.from({ length: 5 }, () => ({ stats: { kd: 1 }, steam: steamOk }))) =>
-    ({ players, status: "not-recommended", levelDifference: -2, kdDifference: -0.1, ...overrides });
+    ({ players, status: "not-recommended", levelDifference: -1, kdDifference: -0.1, ...overrides });
   const own = { players: [], summary: { averageLevel: 14, kd: 1.02 } };
   const good = gc.challengeVerdict(room({ status: "recommended" }), own);
   assert.equal(good.tone, "good");
-  assert.deepEqual(good.reasons, ["Nível -2,0", "K/D -0,10"]);
+  assert.deepEqual(good.reasons, ["Nível -1,0", "K/D -0,10"]);
   assert.equal(gc.challengeVerdict(room({ levelDifference: 1.5, kdDifference: 0.2 }), own).label, "Evitar");
-  assert.equal(gc.challengeVerdict(room({ levelDifference: -1, kdDifference: 0.05 }), own).label, "Arriscada");
+  assert.equal(gc.challengeVerdict(room({ levelDifference: -1, kdDifference: 0.15 }), own).label, "Arriscada");
+  // A hair above on level and K/D, our Força ahead: an even room, not "Evitar".
+  const even = gc.challengeVerdict(room({ levelDifference: 0.2, kdDifference: 0.03, strengthDifference: -5 }), own);
+  assert.deepEqual([even.tone, even.label, even.reasons[0]], ["warn", "Equilibrada", "K/D quase igual"]);
+  assert.equal(gc.challengeVerdict(room({ levelDifference: 0.2, kdDifference: 0.1 }), own).label, "Evitar");
+  assert.equal(gc.challengeVerdict(room({ levelDifference: 0.2, kdDifference: 0, strengthDifference: 5 }), own).label, "Evitar");
+  // Far below: wins pay little and losses cost a lot.
+  const low = gc.challengeVerdict(room({ levelDifference: -3 }), own);
+  assert.deepEqual([low.tone, low.label, low.reasons[0]], ["warn", "Muito abaixo", "Ganha pouco ponto e perde muito"]);
+  assert.deepEqual(gc.challengeVerdict(room({ levelDifference: 2, kdDifference: -0.1 }), own).reasons.slice(0, 1), ["Nível bem acima"]);
   assert.equal(gc.challengeVerdict(room({ levelDifference: null }), own).tone, "neutral");
   const banned = room({ status: "recommended" }, [...room({}).players.slice(0, 4), { stats: {}, steam: { ...steamOk, vacBanned: true } }]);
-  assert.deepEqual(gc.challengeVerdict(banned, own).reasons.slice(0, 1), ["1 conta com alerta"]);
+  assert.deepEqual(gc.challengeVerdict(banned, own).reasons.slice(0, 1), ["1 conta com alerta: Jogador (banimento VAC informado)"]);
   const noSteam = room({ status: "unknown" }, Array.from({ length: 5 }, () => ({ stats: {}, steam: { hoursOk: null } })));
   assert.equal(gc.challengeVerdict(noSteam, own).label, "Provável boa");
   assert.equal(gc.challengeVerdict(room({}, [{ id: "1" }]), own).tone, "loading");
   assert.equal(gc.challengeVerdict(room({}), null).label, "Sem sua lobby");
+});
+
+test("account alerts name the player and cause while numerical chance stays qualified", () => {
+  const ok = { hoursOk: true, ageOk: true, vacBanned: false, gameBans: 0 };
+  const players = Array.from({ length: 4 }, (_, i) => ({ name: `P${i + 1}`, stats: { kd: 0.9 }, steam: ok }));
+  players.push({ name: "P5", stats: { kd: 0.9 }, steam: { hours: 450, hoursOk: false, ageDays: 120, ageOk: false,
+    vacBanned: false, gameBans: 0 } });
+  const lobby = { players, status: "not-recommended", levelDifference: -2, kdDifference: -0.2, strengthDifference: -10 };
+  const verdict = gc.lobbyVerdict(lobby, { players: [] });
+  assert.equal(verdict.label, "Evitar");
+  assert.match(verdict.reasons[0], /P5 \(450 h de CS2.*conta Steam com 120 dias/);
+  assert.equal(verdict.chance.value, 64);
+  assert.equal(verdict.chance.accountAlertExcluded, true);
+  const clean = gc.lobbyVerdict({ ...lobby, players: players.map(player => ({ ...player, steam: ok })) }, { players: [] });
+  assert.equal(clean.chance.accountAlertExcluded, undefined);
 });
 
 test("a very low player who drags the average down marks the room as a trap or a smurf", () => {
@@ -137,7 +166,7 @@ test("a very low player who drags the average down marks the room as a trap or a
   const rooms = [
     { roomId: "trap", players: team([20, 20, 20, 20, 8], [1, 1, 1, 0.6, 0.7]) },
     { roomId: "smurf", players: team([17, 17, 17, 17, 12], [0.9, 0.9, 0.9, 0.9, 1.4]) },
-    { roomId: "fine", players: team([16, 16, 17, 16, 16], [0.9, 0.9, 0.9, 0.9, 0.9]) }
+    { roomId: "fine", players: team([17, 17, 18, 17, 17], [0.9, 0.9, 0.9, 0.9, 0.9]) }
   ];
   const { own: mine, candidates } = gc.compareLobbies([own, ...rooms], "own");
   const byId = Object.fromEntries(candidates.map(lobby => [lobby.roomId, { ...lobby, status: gc.assessRelativeLobby(lobby, mine) }]));
@@ -185,9 +214,12 @@ test("pools the players' map records into team maps and picks the map to play ag
   assert.equal(pick.theirs.winRate, 33);
   // Our best maps against them (edge in points), their most played and worst map, and the maps where they're ahead.
   const advantage = gc.mapEdges(ours, theirs).filter(entry => entry.edge > 0).slice(0, 3);
-  assert.deepEqual(gc.mapNotes({ maps: theirs, mapAdvantage: advantage, mapVeto: gc.mapVeto(ours, theirs, advantage), ownMapsKnown: true }, {}),
-    ["Vantagem: Mirage +20", "Deles: mais jogam Ancient 87%, pior Mirage 33%", "Vetar: Ancient"]);
-  assert.deepEqual(gc.mapNotes({ maps: theirs, mapAdvantage: [], mapVeto: [], ownMapsKnown: true }, {})[0], "Vantagem: nenhum mapa");
+  assert.deepEqual(gc.mapNotes({ maps: theirs, mapAdvantage: advantage, mapOrder: gc.mapEdges(ours, theirs),
+    mapVeto: gc.mapVeto(ours, theirs, advantage), ownMapsKnown: true }, {}),
+    ["Jogar (melhor → pior): 1. Mirage +20, 2. Ancient −23", "Melhor deles: Ancient 87% (30 registros)",
+      "Deles: mais jogam Ancient 87%, pior Mirage 33%", "Vetar: Ancient"]);
+  assert.deepEqual(gc.mapNotes({ maps: theirs, mapAdvantage: [], mapOrder: [], mapVeto: [], ownMapsKnown: true }, {})[0],
+    "Jogar: sem histórico suficiente para ordenar");
   assert.equal(gc.teamMaps([player(["Mirage", 1, 2]), player(["Mirage", 1, 2])]), null);
   assert.equal(gc.mapMatchup(ours, null), null);
   const compared = gc.compareLobbies([{ roomId: "a", players: [player(["Mirage", 6, 10]), player(["Mirage", 6, 10]), player(["Mirage", 6, 10])] },
@@ -209,7 +241,7 @@ test("Steam hours or age hidden by privacy do not block a recommendation; real l
   assert.equal(gc.accountState({ steam: privateProfile }), "pass");
   assert.equal(gc.accountState({ steam: { ...hidden, hoursOk: false, hours: 200, hoursHidden: false } }), "fail");
   assert.equal(gc.accountState({ steam: { hoursOk: null, ageOk: true } }), "pending");
-  const lobby = steam => ({ levelDifference: -2, kdDifference: -0.1, spread: { smurfs: [] },
+  const lobby = steam => ({ levelDifference: -1, kdDifference: -0.1, spread: { smurfs: [] },
     players: [ok, ok, ok, ok, steam].map(item => ({ steam: item })) });
   assert.equal(gc.assessRelativeLobby(lobby(hidden), {}), "recommended");
   assert.equal(gc.assessRelativeLobby(lobby(privateProfile), {}), "recommended");
@@ -246,12 +278,55 @@ test("rival history, veto, active map pool and team strength", () => {
   assert.equal(gc.summarizeLobby([player(1.5), {}, {}]).strength, null);
 });
 
+test("Leetify and CSWatch: premade rooms, smurfs by FACEIT level or a distrusted account, Leetify in the Força", () => {
+  const ok = { hoursOk: true, ageOk: true, vacBanned: false, gameBans: 0 };
+  const id = n => `7656119800000000${n}`;
+  const team = (levels, extra = []) => levels.map((level, i) => ({ name: `P${i}`, level, steamId: id(i), steam: ok,
+    stats: { kd: 0.9, matches: 20, wins: 9, kills: 180, deaths: 200 }, ...(extra[i] || {}) }));
+  const own = { roomId: "own", players: team([18, 18, 18, 18, 18]).map(player => ({ ...player, stats: { ...player.stats, kd: 1 } })) };
+  // One public Leetify list links three players of the room.
+  const stack = { roomId: "stack", players: team([18, 17, 18, 17, 18], [{ leetify: { mates: [id(1), id(2)] } }]) };
+  const faceit = { roomId: "faceit", players: team([18, 18, 18, 18, 13], [{}, {}, {}, {}, { leetify: { faceit: 9 } }]) };
+  const shady = { roomId: "shady", players: team([18, 18, 18, 18, 13], [{}, {}, {}, {}, { watch: { parts: { account_legitimacy: 30 } } }]) };
+  const { own: mine, candidates } = gc.compareLobbies([own, stack, faceit, shady], "own");
+  const byId = Object.fromEntries(candidates.map(lobby => [lobby.roomId, { ...lobby, status: gc.assessRelativeLobby(lobby, mine) }]));
+  assert.equal(byId.stack.premade, 3);
+  const careful = gc.challengeVerdict(byId.stack, mine);
+  assert.deepEqual([careful.tone, careful.label], ["warn", "Boa, com cuidado"]);
+  assert.ok(careful.notes.includes("Premade: 3 jogam juntos"));
+  assert.match(gc.challengeVerdict(byId.faceit, mine).reasons[0], /P4 nv 13 com FACEIT 9/);
+  assert.match(gc.challengeVerdict(byId.shady, mine).reasons[0], /P4 nv 13 com conta suspeita/);
+  assert.equal(gc.compareLobbies([own, faceit], "own").candidates[0].premade, null);
+  const base = { stats: { kd: 1, matches: 20, wins: 10 } };
+  const withLeetify = gc.skillScore({ ...base, leetify: { rating: 3, aim: 90 } });
+  assert.deepEqual(withLeetify.basis, ["K/D", "Vitórias", "Leetify", "Mira"]);
+  assert.ok(withLeetify.score > gc.skillScore(base).score);
+  assert.deepEqual(gc.skillScore({ ...base, leetify: { missing: true } }).basis, ["K/D", "Vitórias"]);
+});
+
+test("Força: a room needs all but one player scored; the user alone or a duo needs everyone", () => {
+  const scored = { level: 18, stats: { kd: 1.2, wins: 12, losses: 8, matches: 20, kills: 240, deaths: 200 } };
+  const unscored = { level: 18, stats: { kd: 1, wins: 1, losses: 1, matches: 2, kills: 20, deaths: 20 } };
+  assert.ok(Number.isFinite(gc.summarizeLobby([scored]).strength));
+  assert.equal(gc.summarizeLobby([scored, unscored]).strength, null);
+  assert.ok(Number.isFinite(gc.summarizeLobby([scored, scored, scored, scored, unscored]).strength));
+  assert.equal(gc.summarizeLobby([scored, scored, scored, unscored, unscored]).strength, null);
+});
+
+test("a room with a player the GC didn't answer for says so instead of a verdict", () => {
+  const players = [...Array.from({ length: 4 }, () => ({ stats: { kd: 0.8 } })), { error: "A GC limitou as consultas (429)." }];
+  const verdict = gc.challengeVerdict({ players, levelDifference: null, kdDifference: null }, null);
+  assert.equal(verdict.label, "Sem dados");
+  assert.equal(verdict.tone, "neutral");
+  assert.deepEqual(verdict.reasons, ["1 jogador sem dados: A GC limitou as consultas (429)."]);
+});
+
 test("the verdict names a missing Steam key and past matches against the room", () => {
   const players = Array.from({ length: 5 }, () => ({ stats: { kd: 0.8 }, steam: { hoursOk: null, ageOk: null, noKey: true } }));
-  const verdict = gc.challengeVerdict({ players, levelDifference: -2, kdDifference: -0.1, strengthDifference: -8,
+  const verdict = gc.challengeVerdict({ players, levelDifference: -1, kdDifference: -0.1, strengthDifference: -8,
     history: { matches: 3, wins: 2 } }, {});
   assert.equal(verdict.label, "Provável boa");
-  assert.deepEqual(verdict.reasons, ["Nível -2,0", "K/D -0,10", "Força -8", "Já enfrentamos: 2V 1D", "Sem chave Steam: contas não checadas"]);
+  assert.deepEqual(verdict.reasons, ["Nível -1,0", "K/D -0,10", "Nota do time -8", "Já enfrentamos: 2V 1D", "Sem chave Steam: contas não checadas"]);
 });
 
 test("one ranking, figures and map plan for every view; a much stronger Força is never a good room", () => {
@@ -261,11 +336,11 @@ test("one ranking, figures and map plan for every view; a much stronger Força i
   const players = [player("a", 0.8, 3), player("b", 0.9, 4), player("c", 1.4, 3), player("d", 0.85, 4), player("e", 0.7, 3)];
   const own = { players: [], summary: { averageLevel: 14, kd: 1 } };
   const room = overrides => ({ players, summary: { averageLevel: 12.4, kd: 0.92, strength: 40 }, status: "recommended",
-    levelDifference: -1.6, kdDifference: -0.08, strengthDifference: -7, ...overrides });
+    levelDifference: -1.2, kdDifference: -0.08, strengthDifference: -7, ...overrides });
   const facts = gc.lobbyFacts(room({ history: { matches: 3, wins: 2 } }));
   assert.deepEqual(facts.map(fact => [fact.label, fact.value, fact.delta ?? null, fact.tone]), [
-    ["Nv", "12,4", "−1,6", "good"], ["K/D", "0,92", "−0,08", "good"], ["Força", "40", "−7", "good"], ["Contas", "5/5", null, "good"],
-    ["Últ. 10", "34%", null, "good"], ["Destaque", "c 1,40", null, "bad"], ["Já enfrentamos", "2V 1D", null, "good"]]);
+    ["Nv", "12,4", "−1,2", "good"], ["K/D", "0,92", "−0,08", "good"], ["Nota do time", "40/100", "−7", "good"], ["Contas", "5/5", null, "good"],
+    ["Forma", "34% · 50 registros", null, "good"], ["Destaque", "c 1,40", null, "bad"], ["Já enfrentamos", "2V 1D", null, "good"]]);
   // The figures leave the notes: only what lobbyFacts doesn't show stays there.
   assert.deepEqual(gc.challengeVerdict(room({ history: { matches: 1, wins: 0 } }), own).notes, []);
   const stronger = room({ status: "not-recommended", strengthDifference: 6 });
@@ -274,12 +349,19 @@ test("one ranking, figures and map plan for every view; a much stronger Força i
   const ranked = gc.rankLobbies([{ ...stronger, title: "warn" }, { ...room({ status: "not-recommended", levelDifference: 2, kdDifference: 0.2 }), title: "bad" },
     { ...room(), title: "good" }, { ...room(), players: players.slice(0, 4), title: "incomplete" }], own);
   assert.deepEqual(ranked.map(entry => entry.lobby.title), ["good", "warn", "bad"]);
+  // Same verdict colour: the room in the level window comes before a room far below, whatever its win chance.
+  const far = { ...room({ status: "not-recommended", levelDifference: -4 }), title: "far" };
+  assert.equal(gc.lobbyVerdict(far, own).label, "Muito abaixo");
+  assert.equal(gc.lobbyFacts(far)[0].tone, "");
+  assert.deepEqual(gc.rankLobbies([far, { ...stronger, title: "warn" }], own).map(entry => entry.lobby.title), ["warn", "far"]);
   const loading = gc.lobbyVerdict({ ...room(), players: [...players.slice(0, 3), { id: "x" }, { id: "y" }] }, own);
   assert.equal(loading.label, "Analisando 3/5");
   assert.deepEqual(gc.mapPlan({ mapAdvantage: [{ map: "Nuke", edge: 0.137, ours: { map: "Nuke", winRate: 58, matches: 40, wins: 23 }, theirs: null }],
     maps: { most: { map: "Mirage", winRate: 61, matches: 90 }, worst: { map: "Train", winRate: 40, matches: 12 } }, mapVeto: ["Train"], ownMapsKnown: true }),
   { advantage: [{ map: "Nuke", edge: 14, ours: { map: "Nuke", winRate: 58, matches: 40 }, theirs: null }],
-    theirMost: { map: "Mirage", winRate: 61, matches: 90 }, theirWorst: { map: "Train", winRate: 40, matches: 12 }, veto: ["Train"], ownKnown: true });
+    playOrder: [{ map: "Nuke", edge: 14, ours: { map: "Nuke", winRate: 58, matches: 40 }, theirs: null }],
+    theirBest: null, theirMost: { map: "Mirage", winRate: 61, matches: 90 },
+    theirWorst: { map: "Train", winRate: 40, matches: 12 }, veto: ["Train"], ownKnown: true });
 });
 
 test("a room's verdict is settled by the team's next match against it, and the hit rate counts per verdict", () => {
@@ -294,7 +376,7 @@ test("a room's verdict is settled by the team's next match against it, and the h
   let log = gc.logVerdicts([], ranked, own([{ id: "50", won: true }]), 1000);
   assert.deepEqual(log.map(entry => [entry.title, entry.after]), [["Fracos", 50], ["Fortes", 50]]);
   // Seen again: the verdict and time update, the starting match stays.
-  log = gc.logVerdicts(log, [{ lobby: weak, verdict: { tone: "warn", label: "Boa, com cuidado", chance: { value: 58 } } }], own([{ id: "50", won: true }]), 2000);
+  log = gc.logVerdicts(log, [{ lobby: weak, verdict: { tone: "warn", label: "Boa, com cuidado", chance: { value: 58, modelVersion: 2 } } }], own([{ id: "50", won: true }]), 2000);
   assert.deepEqual([log[0].label, log[0].after, log[0].seenAt], ["Boa, com cuidado", 50, 2000]);
 
   const rosters = new Map([
@@ -305,7 +387,9 @@ test("a room's verdict is settled by the team's next match against it, and the h
   const form = [{ id: "50", won: true, map: "Nuke" }, { id: "60", won: false }, { id: "61", won: true, map: "Mirage" }];
   const settled = gc.settleVerdicts(log, [], own(form).players, rosters, 3000);
   assert.equal(settled.changed, true);
-  assert.deepEqual(settled.results, [{ matchId: "61", won: true, map: "Mirage", tone: "warn", label: "Boa, com cuidado", chance: 58, title: "Fracos", at: 3000 }]);
+  assert.deepEqual(settled.results, [{ matchId: "61", won: true, map: "Mirage", tone: "warn", label: "Boa, com cuidado", chance: 58,
+    modelVersion: 2, title: "Fracos", at: 3000 }]);
+  assert.equal(gc.chanceCalibration(settled.results).count, 1);
   assert.deepEqual(settled.log.map(entry => entry.title), ["Fortes"]);
   const again = gc.settleVerdicts(settled.log, settled.results, own(form).players, rosters, 4000);
   assert.equal(again.changed, false);
@@ -324,17 +408,40 @@ test("a room's verdict is settled by the team's next match against it, and the h
     [["55–65%", 58, 1, 100], ["65% ou mais", 68, 2, 50]]);
 });
 
-test("win chance grows with the gap in level and Força, never past 15–85%", () => {
+test("win chance uses level, team score, K/D and form with conservative calibration", () => {
   assert.equal(gc.winChance({ levelDifference: null, strengthDifference: 4 }), null);
-  assert.deepEqual(gc.winChance({ levelDifference: 0, strengthDifference: 0 }), { value: 50, tone: "warn", withStrength: true });
-  assert.equal(gc.winChance({ levelDifference: -1, strengthDifference: null }).value, 55);
-  assert.equal(gc.winChance({ levelDifference: -1, strengthDifference: -10 }).value, 60);
+  assert.deepEqual(gc.winChance({ levelDifference: 0, strengthDifference: 0 }),
+    { value: 50, tone: "warn", withStrength: true, withKd: false, withForm: false, calibrated: false, modelVersion: 2 });
+  assert.equal(gc.winChance({ levelDifference: -1, strengthDifference: null }).value, 54);
+  assert.equal(gc.winChance({ levelDifference: -1, strengthDifference: -10 }).value, 57);
+  assert.ok(gc.winChance({ levelDifference: -1, strengthDifference: -10, kdDifference: -0.3 }).value >
+    gc.winChance({ levelDifference: -1, strengthDifference: -10, kdDifference: 0.3 }).value);
+  assert.ok(gc.winChance({ levelDifference: 0, formDifference: -0.2 }).value >
+    gc.winChance({ levelDifference: 0, formDifference: 0.2 }).value);
   assert.equal(gc.winChance({ levelDifference: 3, strengthDifference: 15 }).tone, "bad");
   assert.equal(gc.winChance({ levelDifference: -12, strengthDifference: -40 }).value, 85);
   assert.equal(gc.winChance({ levelDifference: 12, strengthDifference: 40 }).value, 15);
   // A possible smurf counts at the others' level: 5 levels under them in a room of 5 is one level of average.
   const players = Array(5).fill({});
-  assert.equal(gc.winChance({ levelDifference: -2, strengthDifference: 0, players, spread: { smurfs: [{ gap: 5 }] } }).value, 55);
+  assert.equal(gc.winChance({ levelDifference: -2, strengthDifference: 0, players, spread: { smurfs: [{ gap: 5 }] } }).value, 54);
+  const old = Array.from({ length: 30 }, () => ({ modelVersion: 1, chance: 60, won: false }));
+  assert.deepEqual(gc.chanceCalibration(old), { count: 0, residualSum: 0 });
+  const newResults = Array.from({ length: 20 }, (_, i) => ({ modelVersion: 2, chance: 60, won: i < 8 }));
+  const calibration = gc.chanceCalibration([...old, ...newResults]);
+  assert.equal(calibration.count, 20);
+  assert.equal(gc.winChance({ levelDifference: 0 }, calibration).value, 43);
+  assert.equal(gc.winChance({ levelDifference: 0 }, calibration).calibrated, true);
+  assert.equal(gc.winChance({ levelDifference: 0 }, gc.chanceCalibration(newResults.slice(0, 19))).value, 50);
+});
+
+test("recent team form counts a shared match once for the chance model", () => {
+  const team = (roomId, won) => ({ roomId, players: Array.from({ length: 5 }, (_, index) => ({
+    id: `${roomId}-${index}`, level: 18, stats: { kd: 1, matches: 10, wins: 5, losses: 5, kills: 100, deaths: 100 },
+    form: Array.from({ length: 10 }, (_, match) => ({ id: `${roomId}-${match}`, won }))
+  })) });
+  const compared = gc.compareLobbies([team("ours", true), team("theirs", false)], "ours");
+  assert.equal(compared.candidates[0].formDifference, -0.5);
+  assert.ok(gc.winChance(compared.candidates[0]).value > 50);
 });
 
 test("rates with three decimals stay rates, an empty month counts as zero and no deaths is not infinite K/D", () => {

@@ -6,6 +6,9 @@
   let tabId;
   let loading = false;
   let currentData = null;
+  let hasGcTab = false;
+  let steamKeyConfigured = null;
+  let activeView = "analysis";
   const dashboard = document.body.classList.contains("dashboard");
   // Expanded rows survive the automatic re-renders.
   const openRows = new Set();
@@ -14,6 +17,39 @@
   cardStyle.textContent = GCCard.css;
   document.head.append(cardStyle);
   function setMessage(value) { $("#message").textContent = value; }
+  function updateQuickStart() {
+    const guide = $("#quick-start");
+    if (!guide) return;
+    let title, description, action, run;
+    if (!hasGcTab) {
+      title = "Abra a lista de lobbies";
+      description = "Entre na Gamers Club e abra a página de lobbies. Depois, volte ao analisador.";
+      action = "Abrir Gamers Club";
+      run = () => chrome.tabs.create({ url: "https://gamersclub.com.br/lobby" });
+    } else if (currentData && !currentData.own) {
+      title = "Escolha sua equipe";
+      description = "Selecione sua lobby no campo abaixo. Se ela não aparecer, informe os jogadores da sua equipe.";
+      action = "Escolher minha lobby";
+      run = () => { $("#own-lobby").focus(); $("#baseline").scrollIntoView({ block: "nearest" }); };
+    } else if (currentData?.own && steamKeyConfigured === false) {
+      title = "Complete a análise de contas";
+      description = "A chave gratuita da Steam permite conferir horas de CS2, idade da conta e bans. A comparação básica já funciona sem ela.";
+      action = "Configurar chave Steam";
+      run = () => {
+        if (dashboard) $(".settings").open = true;
+        else showView("settings");
+        $("#steam-key").focus();
+        $("#steam-key").scrollIntoView({ block: "nearest" });
+      };
+    }
+    guide.hidden = !title || (!dashboard && activeView !== "analysis");
+    if (!title) return;
+    $("#quick-start-title").textContent = title;
+    $("#quick-start-text").textContent = description;
+    const button = $("#quick-start-action");
+    button.textContent = action;
+    button.onclick = run;
+  }
   function send(type, payload = {}) {
     return new Promise((resolve, reject) => chrome.tabs.sendMessage(tabId, { type, ...payload }, response => {
       if (chrome.runtime.lastError) reject(new Error("Abra a Gamers Club em uma aba e recarregue a página após atualizar a extensão."));
@@ -31,15 +67,15 @@
   const kdTone = kd => !Number.isFinite(kd) ? "muted" : kd < 0.9 ? "good" : kd >= 1.15 ? "bad" : "";
   const ICONS = { good: "✓", warn: "!", bad: "✕", neutral: "?", loading: "…" };
   const FACT_HINTS = { level: "Nível médio GC (diferença para a sua equipe)", kd: "K/D da equipe nos últimos dois meses (diferença para a sua)",
-    strength: "Força: média do nível de jogo 0–100 (diferença para a sua)", accounts: "Contas checadas na Steam sem alerta",
+    strength: "Nota do time: média das notas de jogo (0–100) dos jogadores. Inclui K/D e vitórias; ADR, KAST, CSRep e Leetify entram quando disponíveis. A diferença compara com sua equipe.", accounts: "Contas checadas na Steam sem alerta",
     history: "Partidas recentes da sua equipe contra jogadores desta sala",
-    form: "Vitórias nas últimas 10 partidas de cada jogador", star: "Melhor jogador pelo nível de jogo, com o K/D de dois meses" };
+    form: "Até 10 resultados por jogador; uma partida jogada em conjunto conta uma vez para cada jogador", star: "Melhor jogador pelo nível de jogo, com o K/D de dois meses" };
   // Key figures as chips (GCAnalyzer.lobbyFacts); green favours the user's team, red the other room.
   function facts(list) {
     const row = node("div", "facts");
     for (const fact of list) {
       const chip = node("span", `fact ${fact.tone}`);
-      chip.title = FACT_HINTS[fact.key] || fact.label;
+      chip.title = fact.hint || FACT_HINTS[fact.key] || fact.label;
       chip.append(node("small", "", fact.label), node("b", "", fact.value));
       if (fact.delta) chip.append(node("em", "", fact.delta));
       row.append(chip);
@@ -48,14 +84,17 @@
   }
   // The win chance bar (GCAnalyzer.winChance): green from 55%, red up to 45%; the tick marks 50%.
   function chanceBar(chance) {
-    const row = node("div", `chance ${chance.tone}`);
-    row.title = `Chance estimada de vitória da sua equipe, pelo nível médio${chance.withStrength ? " e pela Força (dois meses)" : " (Força indisponível)"}. ` +
-      "É uma estimativa: os Acertos mostram se ela bate com os resultados.";
+    const block = node("div", "chance-block");
+    const row = node("div", `chance ${chance.accountAlertExcluded ? "neutral" : chance.tone}`);
+    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D de dois meses" : ""}${chance.withForm ? " e na forma recente" : ""}. ` +
+      `${chance.calibrated ? "Ajustada pelos resultados anteriores deste modelo. " : "Ainda sem ajuste por resultados suficientes. "}Confira os Acertos.`;
     const bar = node("span", "chance-bar");
     bar.append(node("i"));
     bar.firstChild.style.width = `${chance.value}%`;
-    row.append(node("small", "", "Vitória"), bar, node("b", "", `${chance.value}%`));
-    return row;
+    row.append(node("small", "", chance.accountAlertExcluded ? "Só números" : "Vitória"), bar, node("b", "", `${chance.value}%`));
+    const count = currentData?.chanceSamples || 0;
+    block.append(row, node("small", "chance-note", `Estimativa experimental · ${count} partida${count === 1 ? "" : "s"} neste modelo`));
+    return block;
   }
   const accountState = GCAnalyzer.accountState;
   const accountLabels = { pass: "Conta aprovada", fail: "Alerta na conta", pending: "Conta sem dados suficientes" };
@@ -148,6 +187,37 @@
     return table;
   }
 
+  // Pair the strongest players by GC level for a quick visual comparison; these are not assigned matchups.
+  function playerComparison(own, rival) {
+    const compare = node("section", "player-comparison");
+    compare.append(node("h4", "comparison-title", "Jogadores lado a lado"),
+      node("p", "comparison-hint", "Ordenados por nível GC · não são duelos individuais"));
+    const sorted = players => [...players].sort((a, b) => (b.level ?? -1) - (a.level ?? -1) ||
+      (b.stats?.kd ?? -1) - (a.stats?.kd ?? -1));
+    const ours = sorted(own.players);
+    const theirs = sorted(rival.players);
+    const side = (label, lobby) => {
+      const item = node("div", "comparison-team");
+      item.append(node("b", "", label), node("small", "", `Média Nv ${fixed(lobby.summary?.averageLevel, 1)} · K/D ${fixed(lobby.summary?.kd)}`));
+      return item;
+    };
+    const teams = node("div", "comparison-teams");
+    teams.append(side("Sua equipe", own), side("Eles", rival));
+    compare.append(teams);
+    const playerCell = player => {
+      const cell = node("div", `comparison-player${player ? "" : " missing"}`);
+      cell.append(node("b", "", player?.name || "Aguardando jogador"),
+        node("small", "", player ? `Nv ${player.level ?? "—"} · K/D ${fixed(player.stats?.kd)}` : "—"));
+      return cell;
+    };
+    for (let i = 0; i < Math.max(ours.length, theirs.length); i++) {
+      const row = node("div", "comparison-row");
+      row.append(playerCell(ours[i]), playerCell(theirs[i]));
+      compare.append(row);
+    }
+    return compare;
+  }
+
   // One opponent room: verdict, figures, notes and maps always visible; the players open on click. Same verdict,
   // order and figures as the strip on the GC card and the floating panel.
   const openCards = new Set();
@@ -175,11 +245,16 @@
       }
       summary.append(lines);
     }
+    summary.append(node("span", "compare-cue", "Ver jogadores lado a lado ▾"));
     const body = node("div", "card-body");
     // The roster is built when the card opens, so the closed list stays light while it updates.
     const fill = () => {
       if (body.childNodes.length) return;
-      body.append(roster(lobby.players, { scope: lobby.roomId, ownAverage: currentData?.own?.summary?.averageLevel }));
+      if (currentData?.own) body.append(playerComparison(currentData.own, lobby));
+      const details = node("details", "rival-roster");
+      details.append(node("summary", "", "Ver estatísticas dos jogadores deles"),
+        roster(lobby.players, { scope: lobby.roomId, ownAverage: currentData?.own?.summary?.averageLevel }));
+      body.append(details);
       const action = locationAction(lobby);
       if (action) {
         const actions = node("div", "card-actions");
@@ -200,7 +275,7 @@
     select.replaceChildren(node("option", "", "Selecione sua lobby"));
     select.firstChild.value = "";
     for (const room of data.rooms || []) {
-      const option = node("option", "", room.mine ? `${room.title} (sua lobby)` : room.title);
+      const option = node("option", "", room.mine && room.roomId !== "self" ? `${room.title} (sua lobby)` : room.title);
       option.value = room.roomId;
       select.append(option);
     }
@@ -212,6 +287,8 @@
     if (!data.own) return;
     // The colours compare a room with the user's team, so the team's own figures stay neutral (accounts excepted).
     stats.append(facts(GCAnalyzer.lobbyFacts(data.own).map(fact => fact.key === "accounts" ? fact : { ...fact, tone: "" })));
+    if (Number.isFinite(data.own.summary?.strength)) stats.append(node("p", "stat-explain",
+      "Nota do time (0–100) = média das notas de jogo dos jogadores. Usa K/D e vitórias; ADR, KAST e outras métricas entram quando disponíveis."));
     const best = data.own.maps?.ranked.filter(entry => entry.matches >= 5).slice(0, 3) || [];
     if (best.length) {
       const line = node("p", "maps");
@@ -241,11 +318,12 @@
 
   function render(data) {
     currentData = data;
+    updateQuickStart();
     loading = data.loading === true;
     renderOwn(data);
     renderProgress(data);
     const search = $("#dashboard-search")?.value.trim().toLocaleLowerCase("pt-BR") || "";
-    const ranked = data.own ? GCAnalyzer.rankLobbies(data.lobbies, data.own).filter(({ lobby }) => !search ||
+    const ranked = data.own ? GCAnalyzer.rankLobbies(data.lobbies, data.own, data.chanceCalibration).filter(({ lobby }) => !search ||
       lobby.title.toLocaleLowerCase("pt-BR").includes(search) ||
       lobby.players.some(player => player.name.toLocaleLowerCase("pt-BR").includes(search))) : [];
 
@@ -292,6 +370,8 @@
   function renderAccuracy(results) {
     const box = $("#accuracy");
     const summary = GCAnalyzer.verdictAccuracy(results);
+    box.hidden = !summary.total.matches;
+    if (box.hidden) return;
     const head = node("div", "accuracy-head");
     head.append(node("h2", "panel-label", "Acertos"), node("span", "", summary.total.matches
       ? `${summary.total.wins}V ${summary.total.matches - summary.total.wins}D` : ""));
@@ -336,7 +416,7 @@
     if (area === "local" && changes.verdictResults) renderAccuracy(changes.verdictResults.newValue);
   });
 
-  // DM servers with a free slot (GC warmup page and WarmupServer São Paulo), read by the background. "Entrar" opens
+  // DM servers with a free slot (GC warmup servers and WarmupServer São Paulo), read by the background. "Entrar" opens
   // steam://connect, which starts CS2 (or uses the open game) and joins the server; "Copiar" copies "connect ip:port"
   // for the CS2 console. The list refreshes every 30 s while it's on screen.
   async function copyText(text) {
@@ -353,11 +433,13 @@
     meta.append(node("b", "", `${server.humans}/${server.slots}`), ` ${plural(free, "vaga")}`);
     if (server.bots) meta.append(` · ${plural(server.bots, "bot")}`);
     if (server.map) meta.append(` · ${server.map}`);
+    if (server.reserved) meta.append(" · ", node("span", "warn", "só assinante"));
     meta.append(node("code", "", server.address));
     info.append(title, meta);
+    if (server.reserved) info.title = "A GC reserva as vagas de servidores com 80% ou mais para assinantes";
     const join = node("a", "dm-join", "Entrar");
     join.href = `steam://connect/${server.address}`;
-    join.title = "Abre o CS2 pela Steam e entra direto no servidor";
+    join.title = `Abre o CS2 pela Steam e entra direto no servidor${server.ac ? " (abra o anti-cheat da GC antes)" : ""}`;
     // An extension page can't follow a steam:// link by itself; the current tab hands it to the Steam client.
     join.addEventListener("click", event => {
       event.preventDefault();
@@ -400,6 +482,7 @@
   // The popup shows one view at a time: the analysis, the DM servers or ⚙ settings; each header button toggles its own.
   const views = { dm: $("#toggle-dm"), settings: $("#toggle-settings") };
   function showView(name) {
+    activeView = name;
     for (const [view, button] of Object.entries(views)) {
       if (!button) continue;
       $(`#${view}`).hidden = view !== name;
@@ -407,6 +490,7 @@
       button.classList.toggle("active", view === name);
     }
     $("#analysis").hidden = name !== "analysis";
+    updateQuickStart();
     if (name === "dm") loadServers();
   }
   for (const [view, button] of Object.entries(views)) button?.addEventListener("click", () => showView($(`#${view}`).hidden ? view : "analysis"));
@@ -433,6 +517,8 @@
     const key = $("#steam-key").value.trim();
     if (!/^[a-f0-9]{32}$/i.test(key)) { $("#steam-key-message").textContent = "A chave deve ter 32 caracteres hexadecimais."; return; }
     await chrome.storage.local.set({ steamApiKey: key });
+    steamKeyConfigured = true;
+    updateQuickStart();
     $("#steam-key").value = "";
     $("#steam-key-message").textContent = "Chave salva. Verificando acesso à Steam…";
     try {
@@ -444,6 +530,8 @@
     } catch { $("#steam-key-message").textContent = "Chave salva. Recarregue a aba GC e teste o acesso no diagnóstico."; }
   });
   chrome.storage.local.get("steamApiKey").then(({ steamApiKey }) => {
+    steamKeyConfigured = Boolean(steamApiKey);
+    updateQuickStart();
     if (steamApiKey) $("#steam-key-message").textContent = "Chave Steam configurada.";
   });
   $("#save-csrep-key").addEventListener("click", async () => {
@@ -491,10 +579,12 @@
     tabId = source?.id;
     if (!tabId || !isGcTab(source)) {
       setMessage("Abra uma página da Gamers Club para analisar lobbies.");
-      // Outside the GC there is nothing to analyse, so the popup opens on the DM servers.
-      if (!dashboard) showView("dm");
+      updateQuickStart();
+      results.replaceChildren(node("p", "empty", "Abra a lista de lobbies da Gamers Club para começar. O botão DM mostra servidores com vaga mesmo fora da GC."));
       return;
     }
+    hasGcTab = true;
+    updateQuickStart();
     try {
       const response = await send("GET_LATEST");
       if (response.data) render(response.data);

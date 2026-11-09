@@ -54,8 +54,15 @@ summary { cursor: pointer; }
 .progress { height: 3px; margin: -6px 0 12px; border-radius: 2px; background: var(--soft); overflow: hidden; }
 .progress i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 
+/* One clear next step for someone opening the extension for the first time. */
+.quick-start { margin-bottom: 12px; padding: 12px; border: 1px solid #2f7d50; border-radius: 12px; background: #122419; }
+.quick-start strong { display: block; font-size: 14px; }
+.quick-start p { margin: 4px 0 10px; color: var(--text); font-size: 12px; }
+.quick-start button { padding: 7px 10px; font-size: 12px; }
+
 /* Figure chips, shared by your lobby, the best option and opponent cards. Green favours your team. */
 .facts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.stat-explain { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .fact { display: inline-flex; align-items: baseline; gap: 4px; padding: 3px 8px; border-radius: 7px; background: var(--soft);
   border: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fact small { font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
@@ -112,17 +119,35 @@ details.inline[open] > summary { margin-bottom: 8px; }
 .card-actions { margin-top: 8px; }
 .link-button { background: none; color: var(--accent); padding: 0; font-weight: 600; font-size: 12px; }
 .card-actions a, .banner a { font-size: 12px; font-weight: 600; text-decoration: none; }
+.compare-cue { display: block; margin-top: 8px; color: var(--accent); font-size: 11px; font-weight: 700; }
+.card[open] .compare-cue { color: var(--muted); }
+.player-comparison { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.comparison-title { font-size: 12px; margin: 0; }
+.comparison-hint { color: var(--muted); font-size: 10px; margin: 2px 0 8px; }
+.comparison-teams, .comparison-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.comparison-team { min-width: 0; padding: 7px; border-radius: 7px; background: var(--soft); }
+.comparison-team b, .comparison-team small, .comparison-player b, .comparison-player small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comparison-team b { font-size: 11px; }
+.comparison-team small, .comparison-player small { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.comparison-row { border-bottom: 1px solid var(--line); padding: 6px 7px; }
+.comparison-player { min-width: 0; }
+.comparison-player b { font-size: 11px; font-weight: 600; }
+.comparison-player.missing { opacity: .55; }
+.rival-roster { margin-top: 10px; }
+.rival-roster > summary { color: var(--accent); font-size: 11px; font-weight: 700; }
 
 .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
 
 /* Win chance bar on the cards and the best option; the tick marks 50% */
 .chance { --k: var(--warn); display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .chance.good { --k: var(--good); } .chance.bad { --k: var(--bad); }
+.chance.neutral { --k: var(--muted); }
 .chance small { flex: none; font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .chance-bar { position: relative; flex: 1; height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; }
 .chance-bar i { display: block; height: 100%; border-radius: 3px; background: var(--k); }
 .chance-bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--bg); }
 .chance b { flex: none; min-width: 32px; text-align: right; color: var(--k); font-weight: 800; }
+.chance-note { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; }
 .banner .chance { margin-top: 6px; }
 
 /* Hit rate: the team's wins against rooms of each verdict */

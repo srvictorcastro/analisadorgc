@@ -14,6 +14,11 @@
       <div class="top-text"><h1>Painel de lobbies</h1><p id="message" role="status">Conectando à aba da Gamers Club…</p></div>
     </header>
     <div id="progress" class="progress" hidden><i></i></div>
+    <section id="quick-start" class="quick-start" hidden aria-live="polite">
+      <strong id="quick-start-title"></strong>
+      <p id="quick-start-text"></p>
+      <button id="quick-start-action" type="button"></button>
+    </section>
     <div class="dashboard-layout">
       <aside class="dashboard-sidebar" aria-label="Sua equipe e configurações">
         <section id="baseline" class="panel own" aria-label="Sua lobby">
@@ -55,6 +60,7 @@
             <textarea id="diagnostic-output" rows="8" readonly hidden aria-label="Relatório de diagnóstico"></textarea>
             <button id="copy-diagnostic" type="button" class="secondary" hidden>Copiar relatório</button>
           </div>
+          <p class="hint"><a href="https://github.com/srvictorcastro/analisadorgc/blob/main/PRIVACIDADE.md" target="_blank" rel="noopener noreferrer">Política de privacidade ↗</a></p>
         </details>
       </aside>
       <section class="dashboard-content" aria-label="Lobbies adversárias">

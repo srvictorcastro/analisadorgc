@@ -178,6 +178,73 @@
     return box;
   }
 
+  // Leetify (players with an account, mostly their GC matches): rating, aim and positioning, FACEIT level, win rate.
+  function leetify(player) {
+    const data = player.leetify;
+    if (!data || data.missing || (!Number.isFinite(data.rating) && !Number.isFinite(data.aim))) return null;
+    const box = el("div", "gcx-rep");
+    const top = el("div", "gcx-rep-top");
+    top.append(el("span", "gcx-caption", "Leetify"),
+      el("span", "gcx-aside", [Number.isFinite(data.matches) && `${int(data.matches)} partidas`, Number.isFinite(data.gcShare) && `${data.gcShare}% GC`].filter(Boolean).join(" · ")));
+    const grid = el("div", "gcx-rep-grid");
+    for (const [label, value, hint, toneOf] of [
+      ["Rating", Number.isFinite(data.rating) ? signed(data.rating) : null, "Rating Leetify: impacto por partida, 0 = média", data.rating],
+      ["Mira", Number.isFinite(data.aim) ? int(data.aim) : null, "Nota de mira do Leetify, 0–100", data.aim >= 80 ? 1 : data.aim < 60 ? -1 : 0],
+      ["Posição", Number.isFinite(data.positioning) ? int(data.positioning) : null, "Nota de posicionamento do Leetify, 0–100", 0],
+      ["FACEIT", Number.isInteger(data.faceit) ? `Nv ${data.faceit}` : null, data.faceitElo ? `ELO ${data.faceitElo}` : "Nível na FACEIT", data.faceit >= 8 ? 1 : 0]
+    ]) {
+      if (value == null) continue;
+      const cell = el("div");
+      cell.title = hint;
+      cell.append(el("span", "", label), el("b", tone(toneOf), value));
+      grid.append(cell);
+    }
+    box.append(top, grid);
+    return box;
+  }
+  // CSWatch: the community reputation (0–100) and the parts that matter before a challenge, plus its reasons.
+  const WATCH_PARTS = [["account_legitimacy", "Conta", "Legitimidade da conta"], ["rank_trajectory", "Rank", "Trajetória de rank"],
+    ["skill_consistency", "Consistência", "Consistência de habilidade"], ["community_reports", "Denúncias", "Denúncias da comunidade"]];
+  const RISK = { low: "risco baixo", medium: "risco médio", high: "risco alto" };
+  // Its reasons in Portuguese; the ones that say nothing about the player (no real name, no country…) are left out.
+  const FACTORS = [[/^Few games owned \((\d+)\)/i, count => `Poucos jogos (${count})`], [/game library private/i, "Biblioteca privada"],
+    [/private steam profile/i, "Perfil privado"], [/cs2 playtime not visible/i, "Horas de CS2 ocultas"],
+    [/account creation date unknown/i, "Idade da conta desconhecida"], [/^no (real name|last logoff|country)/i, null]];
+  function factorText(text) {
+    for (const [pattern, out] of FACTORS) {
+      const match = text.match(pattern);
+      if (match) return typeof out === "function" ? out(match[1]) : out;
+    }
+    return text;
+  }
+  function cswatch(player) {
+    const watch = player.watch || {};
+    if (!Number.isFinite(watch.score)) return null;
+    const box = el("div", "gcx-rep");
+    box.style.setProperty("--gcx-c", watch.score >= 80 ? "var(--gcx-good)" : watch.score >= 60 ? "var(--gcx-warn)" : "var(--gcx-bad)");
+    const top = el("div", "gcx-rep-top");
+    top.append(el("span", "gcx-caption", "Reputação CSWatch"), el("strong", "", [int(watch.score), RISK[watch.risk]].filter(Boolean).join(" · ")));
+    const bar = el("div", "gcx-bar gcx-thin");
+    const fill = el("i");
+    fill.style.width = `${Math.min(100, Math.max(0, watch.score))}%`;
+    bar.append(fill);
+    box.append(top, bar);
+    const parts = WATCH_PARTS.filter(([key]) => Number.isFinite(watch.parts?.[key]));
+    if (parts.length) {
+      const grid = el("div", "gcx-rep-grid");
+      for (const [key, label, hint] of parts) {
+        const cell = el("div");
+        cell.title = `${hint}: ${int(watch.parts[key])} de 100`;
+        cell.append(el("span", "", label), el("b", watch.parts[key] < 50 ? "gcx-bad" : watch.parts[key] < 70 ? "gcx-warn" : "", int(watch.parts[key])));
+        grid.append(cell);
+      }
+      box.append(grid);
+    }
+    const reasons = (watch.factors || []).map(factorText).filter(Boolean).slice(0, 3);
+    if (reasons.length) box.append(el("div", "gcx-basis", reasons.join(" · ")));
+    return box;
+  }
+  const since = days => days < 60 ? `há ${days} dias` : days < 730 ? `há ${Math.round(days / 30)} meses` : `há ${Math.floor(days / 365)} anos`;
   // Every map in the player's history: win rate, record and a bar, best first. Maps with under 3 matches are dimmed.
   function mapGrid(player) {
     const maps = player.maps;
@@ -238,7 +305,7 @@
     const rep = player.rep || {};
     const bans = [steam.vacBanned && "VAC", steam.gameBans > 0 && `${steam.gameBans} ban em jogo`,
       !steam.vacBanned && rep.vacBan && "VAC (CSRep)", rep.faceitBan && "FACEIT"].filter(Boolean);
-    if (bans.length) box.append(pill(`Banido · ${bans.join(", ")}`, "gcx-bad"));
+    if (bans.length) box.append(pill(`Banido · ${bans.join(", ")}${player.watch?.lastBanDays ? ` · ${since(player.watch.lastBanDays)}` : ""}`, "gcx-bad"));
     else if (player.watch?.flagged) box.append(pill("Sinalizado no CSWatch", "gcx-warn"));
     else if (steam.vacBanned === false) box.append(pill("Sem ban", "gcx-good"));
     if (Number.isFinite(steam.ageDays)) {
@@ -249,6 +316,7 @@
     if (Number.isFinite(steam.hours)) box.append(pill(`${int(steam.hours)} h de CS2`, steam.hoursOk ? "" : "gcx-bad"));
     else if (steam.privateProfile) box.append(pill("Perfil Steam privado"));
     else if (steam.hoursHidden) box.append(pill("Horas privadas"));
+    else if (steam.pending) box.append(pill("Checando Steam…"));
     else if (!player.steamId) box.append(pill("Steam não vinculada", "gcx-warn"));
     else if (!Number.isFinite(steam.ageDays)) box.append(pill("Steam sem dados"));
     return box;
@@ -322,8 +390,7 @@
     }
     root.append(rows, trust(player));
     if (grid) root.append(grid);
-    const rep = csrep(player);
-    if (rep) root.append(rep);
+    for (const box of [leetify(player), cswatch(player), csrep(player)]) if (box) root.append(box);
     return root;
   }
 

@@ -1,9 +1,10 @@
 ﻿const GC_ORIGIN = "https://gamersclub.com.br";
 const watchCache = new Map();
+let watchCalls = [];
 const repCache = new Map();
+const leetifyCache = new Map();
+const LEETIFY_API = "https://api-public.cs-prod.leetify.com/v3/profile";
 let historyQueue = Promise.resolve();
-// When the GC answers 429 (too many requests), every GC request waits until this time.
-let gcPausedUntil = 0;
 // One storage key per player, so reading one player doesn't load the whole history. Versions up to 1.7 kept every
 // player in a single "playerHistory" object; it is split once.
 const historyKey = id => `player:${String(id || "").toLowerCase()}`;
@@ -90,19 +91,45 @@ chrome.notifications?.onClicked.addListener(id => {
   });
 });
 const STORED_FIELDS = ["level", "steamId", "statsMonths", "stats", "steam", "watch", "rep", "lastMatch", "lastMatchCheckedAt", "monthStats",
-  "monthDetail", "maps", "card", "form", "rating", "slowCheckedAt", "dataVersion", "prevMonth"];
-// At most 6 GC requests at a time across every tab; the rest wait in line, so a burst of players can't trip the
-// GC's rate limit.
-const GC_SLOTS = 6;
-let gcActive = 0;
-const gcWaiting = [];
-async function gcSlot() {
-  if (gcActive < GC_SLOTS) { gcActive++; return; }
-  await new Promise(resolve => gcWaiting.push(resolve));
+  "monthDetail", "maps", "card", "form", "rating", "slowCheckedAt", "dataVersion", "prevMonth", "steamLookedAt", "leetify"];
+// GC requests go in lanes across every tab; the rest wait in line. The JSON API (/api/…) takes 6 at a time. Profile
+// pages (/player/…, only read for the Steam id) are what the GC rate-limits hard: live, ~12 pages in a row and then
+// a 429 for a minute, while 180 API calls went through. So they go 2 at a time, 200 ms apart, at most 10 in a row
+// and then one every 6 s. Other pages (/lobby/partida/…) go 2 at a time. A 429 pauses only its own lane, and that
+// lane then goes one request every 300 ms for 5 more minutes.
+const GENTLE_GAP = 300;
+const LANES = { api: { slots: 6, gap: 0 }, profile: { slots: 2, gap: 200, burst: 10, refill: 6000 }, page: { slots: 2, gap: 200 } };
+for (const lane of Object.values(LANES)) Object.assign(lane, { active: 0, waiting: [], pausedUntil: 0, gentleUntil: 0, nextStart: 0,
+  tokens: lane.burst ?? 0, refilledAt: Date.now() });
+const laneOf = path => path.startsWith("/api/") ? LANES.api : path.startsWith("/player/") ? LANES.profile : LANES.page;
+async function gcSlot(lane) {
+  if (lane.active < lane.slots) { lane.active++; return; }
+  await new Promise(resolve => lane.waiting.push(resolve));
 }
-function gcRelease() {
-  const next = gcWaiting.shift();
-  if (next) next(); else gcActive--;
+function gcRelease(lane) {
+  const next = lane.waiting.shift();
+  if (next) next(); else lane.active--;
+}
+async function gcPace(lane) {
+  const now = Date.now();
+  let start = now;
+  // Token bucket: `burst` requests right away, then one more every `refill` ms.
+  if (lane.refill) {
+    lane.tokens = Math.min(lane.burst, lane.tokens + (now - lane.refilledAt) / lane.refill);
+    lane.refilledAt = now;
+    lane.tokens--;
+    if (lane.tokens < 0) start += -lane.tokens * lane.refill;
+  }
+  const gap = now < lane.gentleUntil ? Math.max(lane.gap, GENTLE_GAP) : lane.gap;
+  if (gap) {
+    start = Math.max(start, lane.nextStart);
+    lane.nextStart = start + gap;
+  }
+  if (start > now) await new Promise(resolve => setTimeout(resolve, start - now));
+}
+// The content script waits retryIn ms and asks again, so a pause never leaves a player without data.
+function paused(message, lane) {
+  return Object.assign(new Error(message), { retryIn: Math.max(1000, lane.pausedUntil - Date.now()) });
 }
 // DM servers with a free slot, for the popup's "DM" view. WarmupServer: the public JSON its servers.php page loads,
 // Brazilian cards only (its South America region is São Paulo). Bots don't take a slot (they leave when a human joins), so a server has room while its
@@ -121,69 +148,39 @@ function warmupServers(data) {
         stale: live.freshness !== "fresh" };
     });
 }
-// GC: the /warmup-cs2 page, read with the user's session. Its markup is unconfirmed (the page refuses automated
-// reads), so the reader looks first for JSON in the page's scripts — any object with an IP — and then for each IP
-// written in the HTML with the "x/y" player count and map written next to it.
-const normalKey = key => key.toLowerCase().replace(/[^a-z0-9]/g, "");
-function pick(object, names) {
-  for (const [key, value] of Object.entries(object)) if (names.includes(normalKey(key))) return value;
-  return undefined;
-}
-const PLAYERS_KEYS = ["players", "playersonline", "onlineplayers", "online", "currentplayers", "numplayers", "playercount", "clients", "humans"];
-const SLOTS_KEYS = ["maxplayers", "max", "slots", "maxslots", "capacity", "maxclients", "playerslimit"];
-const MAP_PATTERN = /\b((?:de|cs|aim|awp|dm|fy|ar)_[a-z0-9_]{2,30})\b/i;
-function gcWarmupServers(html) {
-  const found = new Map();
-  const add = server => { if (!found.has(server.address)) found.set(server.address, { source: "GC", stale: false, bots: null, ...server }); };
-  const visit = (value, depth) => {
-    if (!value || typeof value !== "object" || depth > 12) return;
-    if (Array.isArray(value)) { value.forEach(item => visit(item, depth + 1)); return; }
-    const host = pick(value, ["ip", "address", "host", "server", "serverip", "connect"]);
-    const port = pick(value, ["port", "serverport"]);
-    const text = typeof host === "string" ? (/:\d/.test(host) || port == null ? host : `${host}:${port}`) : "";
-    const address = text.match(ADDRESS)?.[0];
-    if (address) {
-      const players = pick(value, PLAYERS_KEYS);
-      const name = pick(value, ["name", "title", "hostname", "label", "servername"]);
-      const map = pick(value, ["map", "mapname", "currentmap"]);
-      add({ address, name: typeof name === "string" ? name.slice(0, 60) : "Servidor GC",
-        map: String(typeof map === "object" && map ? map.name ?? "" : map ?? "").slice(0, 40) || null,
-        humans: Array.isArray(players) ? players.length : count(Number(players)), slots: count(Number(pick(value, SLOTS_KEYS))) });
-    }
-    Object.values(value).forEach(item => visit(item, depth + 1));
-  };
-  for (const [, body] of String(html).matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)) {
-    const text = body.trim();
-    if (/^[[{]/.test(text)) try { visit(JSON.parse(text), 0); } catch { /* not JSON */ }
-  }
-  const page = String(html).replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ");
-  const hits = [...page.matchAll(new RegExp(ADDRESS, "g"))];
-  hits.forEach((hit, i) => {
-    const from = Math.max(i ? hits[i - 1].index + hits[i - 1][0].length : 0, hit.index - 1500);
-    const to = Math.min(hits[i + 1]?.index ?? page.length, hit.index + 1500);
-    const text = page.slice(from, to).replace(/<[^>]+>/g, " ").replace(ADDRESS, " ");
-    const players = [...text.matchAll(/\b(\d{1,2})\s*\/\s*(\d{1,2})\b/g)].find(([, now, max]) => Number(max) >= 2 && Number(now) <= Number(max));
-    add({ address: hit[0], name: "Servidor GC", map: text.match(MAP_PATTERN)?.[1] || null,
-      humans: players ? Number(players[1]) : null, slots: players ? Number(players[2]) : null });
-  });
-  return [...found.values()];
+// GC: the JSON the /warmup-cs2 page loads (POST, body = the selected filters; [] = all, ~30 servers), public — no
+// session needed. Its own buttons connect to mask:port. Deathmatch servers only (DM Rifle, DM Pistol HS, Multimod).
+// `ac`: needs the GC anti-cheat open. The page offers a server at 80 % or fuller only to subscribers (reserved
+// slots), so such a server is flagged.
+const GC_SERVERS_API = `${GC_ORIGIN}/api/servers?server-type=CS2&page=1&items=90`;
+function gcServers(data) {
+  return (Array.isArray(data?.servers) ? data.servers : [])
+    .filter(server => server?.mode_name === "Deathmatch" && ADDRESS.test(`${server.mask || server.ip}:${server.port}`))
+    .map(server => {
+      const humans = count(Number(server.slots_used));
+      const slots = count(Number(server.slots));
+      return { source: "GC", address: `${server.mask || server.ip}:${server.port}`.match(ADDRESS)[0], name: String(server.name || "Servidor GC").slice(0, 60),
+        map: typeof server.map_name === "string" ? server.map_name.slice(0, 40) : null, humans, bots: null, slots,
+        stale: false, ac: server.ac === true,
+        reserved: server.has_reserved_slots === true && humans !== null && slots > 0 && humans / slots >= 0.8 };
+    });
 }
 let dmCache = null;
 async function dmServers() {
   if (dmCache && dmCache.expires > Date.now()) return dmCache.value;
-  const load = async (url, options, read, asJson = false) => {
+  const load = async (url, options, read) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
     try {
       const response = await fetch(url, { ...options, signal: controller.signal });
       if (!response.ok) return { servers: [], error: `HTTP ${response.status}` };
-      return { servers: read(await (asJson ? response.json() : response.text())) };
+      return { servers: read(await response.json()) };
     } catch { return { servers: [], error: "sem resposta" }; }
     finally { clearTimeout(timeout); }
   };
   const [warmup, gc] = await Promise.all([
-    load(WARMUP_API, {}, warmupServers, true),
-    load(`${GC_ORIGIN}/warmup-cs2`, { credentials: "include", headers: { Accept: "text/html" } }, gcWarmupServers)
+    load(WARMUP_API, {}, warmupServers),
+    load(GC_SERVERS_API, { method: "POST", headers: { "Content-Type": "application/json;charset=UTF-8", Accept: "application/json" }, body: "[]" }, gcServers)
   ]);
   const open = server => !server.stale && server.humans !== null && server.slots !== null && server.humans < server.slots;
   const status = result => ({ total: result.servers.length, open: result.servers.filter(open).length, error: result.error || null });
@@ -197,7 +194,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     dmServers().then(sendResponse).catch(() => sendResponse({ error: "Falha ao buscar os servidores." }));
     return true;
   }
-  if (!["GC_FETCH", "GC_HEALTH", "STEAM_CHECK", "STEAM_HEALTH", "CSWATCH_CHECK", "CSREP_CHECK", "HISTORY_GET", "HISTORY_SAVE", "NOTIFY"].includes(message?.type)) return false;
+  if (!["GC_FETCH", "GC_HEALTH", "STEAM_CHECK", "STEAM_HEALTH", "CSWATCH_CHECK", "CSREP_CHECK", "LEETIFY_CHECK", "HISTORY_GET", "HISTORY_SAVE", "NOTIFY"].includes(message?.type)) return false;
   if (!sender.tab?.url || !/^https:\/\/([\w-]+\.)*gamersclub\.(com\.br|gg)\//i.test(sender.tab.url)) {
     sendResponse({ error: "A consulta só funciona em uma aba da Gamers Club." });
     return false;
@@ -274,22 +271,70 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!/^\d{17}$/.test(message.steamId || "")) return { unavailable: true };
       const cached = watchCache.get(message.steamId);
       if (cached && cached.expires > Date.now()) return cached.value;
+      // CSWatch allows 30 requests a minute: past 25 the answer is "unavailable" at once (no waiting), and the
+      // player is asked again on its next revalidation.
+      watchCalls = watchCalls.filter(at => Date.now() - at < 60_000);
+      if (watchCalls.length >= 25) return { unavailable: true };
+      watchCalls.push(Date.now());
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
       try {
         const response = await fetch(`https://cswatch.gg/api/public/player/${message.steamId}`, { signal: controller.signal });
         if (!response.ok) return { unavailable: true };
         const data = await response.json();
+        // v2: the score's parts (0–100 each, 100 = clean: ban_record, account_legitimacy, community_reports,
+        // skill_consistency, rank_trajectory, social_graph, behavioral_signals), the reasons and the last ban's age.
+        const parts = Object.fromEntries((Array.isArray(data.breakdown) ? data.breakdown : [])
+          .filter(part => /^[a-z_]{1,40}$/.test(part?.key || "") && Number.isFinite(part.score)).map(part => [part.key, part.score]));
         const value = {
+          v: 2,
           score: Number.isFinite(data.reputationScore) ? data.reputationScore : null,
           risk: typeof data.riskLevel === "string" ? data.riskLevel.slice(0, 25) : null,
           flagged: data.isCheater === true,
-          convictions: Number.isInteger(data.convictionCount) ? data.convictionCount : null
+          convictions: Number.isInteger(data.convictionCount) ? data.convictionCount : null,
+          parts,
+          factors: (Array.isArray(data.factors) ? data.factors : []).filter(item => typeof item === "string").slice(0, 8).map(item => item.slice(0, 60)),
+          lastBanDays: Number.isInteger(data.bans?.lastBanDays) && data.bans.lastBanDays > 0 ? data.bans.lastBanDays : null
         };
         watchCache.set(message.steamId, { value, expires: Date.now() + 300_000 });
         return value;
       } catch { return { unavailable: true }; }
       finally { clearTimeout(timeout); }
+    })().then(sendResponse);
+    return true;
+  }
+  // Leetify's public API (no key). 404 = the player has no Leetify account, which is most GC players; those who
+  // have one usually import their GC matches, so the figures are GC-based. Kept: the Leetify rating, the sub-ratings
+  // (aim and positioning 0–100), FACEIT level/ELO, win rate, matches, and the players they queue with most
+  // (recent_teammates with 5+ matches together), for spotting a premade room.
+  if (message.type === "LEETIFY_CHECK") {
+    (async () => {
+      if (!/^\d{17}$/.test(message.steamId || "")) return { unavailable: true };
+      const cached = leetifyCache.get(message.steamId);
+      if (cached && cached.expires > Date.now()) return cached.value;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(`${LEETIFY_API}?steam64_id=${message.steamId}`, { signal: controller.signal });
+        if (response.status === 404) return remember({ v: 1, missing: true });
+        if (!response.ok) return { unavailable: true };
+        const data = await response.json();
+        const finite = value => Number.isFinite(value) ? Math.round(value * 100) / 100 : null;
+        const recent = Array.isArray(data.recent_matches) ? data.recent_matches : [];
+        return remember({ v: 1, rating: finite(data.ranks?.leetify), aim: finite(data.rating?.aim), positioning: finite(data.rating?.positioning),
+          utility: finite(data.rating?.utility), faceit: Number.isInteger(data.ranks?.faceit) ? data.ranks.faceit : null,
+          faceitElo: Number.isInteger(data.ranks?.faceit_elo) ? data.ranks.faceit_elo : null,
+          winrate: Number.isFinite(data.winrate) ? Math.round(data.winrate * 100) : null,
+          matches: Number.isInteger(data.total_matches) ? data.total_matches : null,
+          gcShare: recent.length ? Math.round(recent.filter(match => match?.data_source === "gamers_club").length / recent.length * 100) : null,
+          mates: (Array.isArray(data.recent_teammates) ? data.recent_teammates : [])
+            .filter(mate => /^\d{17}$/.test(mate?.steam64_id || "") && mate.recent_matches_count >= 5).map(mate => mate.steam64_id).slice(0, 20) });
+      } catch { return { unavailable: true }; }
+      finally { clearTimeout(timeout); }
+      function remember(value) {
+        leetifyCache.set(message.steamId, { value, expires: Date.now() + 300_000 });
+        return value;
+      }
     })().then(sendResponse);
     return true;
   }
@@ -384,14 +429,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
   (async () => {
-    await gcSlot();
-    try { return await gcFetch(message); } finally { gcRelease(); }
-  })().then(sendResponse).catch(error => sendResponse({ error: error.message || "Falha na conexão com a GC." }));
+    const lane = laneOf(message.path);
+    await gcSlot(lane);
+    try { return await gcFetch(message, lane); } finally { gcRelease(lane); }
+  })().then(sendResponse).catch(error => sendResponse({ error: error.message || "Falha na conexão com a GC.", retryIn: error.retryIn }));
   return true;
 });
 // One GC request, after it got a slot.
-async function gcFetch(message) {
-  if (Date.now() < gcPausedUntil) throw new Error(`A GC limitou as consultas. Nova tentativa em ${Math.ceil((gcPausedUntil - Date.now()) / 1000)} s.`);
+async function gcFetch(message, lane) {
+  await gcPace(lane);
+  if (Date.now() < lane.pausedUntil) throw paused(`A GC limitou as consultas. Nova tentativa em ${Math.ceil((lane.pausedUntil - Date.now()) / 1000)} s.`, lane);
   const isApi = message.path.startsWith("/api/");
   const wantsJson = message.format === "json";
   const controller = new AbortController();
@@ -409,8 +456,9 @@ async function gcFetch(message) {
   } finally { clearTimeout(timeout); }
   if (response.status === 429) {
     const wait = Number(response.headers?.get?.("Retry-After"));
-    gcPausedUntil = Date.now() + (Number.isFinite(wait) && wait > 0 ? Math.min(wait, 600) : 60) * 1000;
-    throw new Error("A GC limitou as consultas (429). Pausando as consultas por um tempo.");
+    lane.pausedUntil = Date.now() + (Number.isFinite(wait) && wait > 0 ? Math.min(wait, 600) : 60) * 1000;
+    lane.gentleUntil = lane.pausedUntil + 300_000;
+    throw paused("A GC limitou as consultas (429). Pausando as consultas por um tempo.", lane);
   }
   if (response.status === 401 || response.status === 403) throw new Error("A GC recusou a consulta (401/403). Confira a sessão; a API pode ter alterado o acesso.");
   if (!response.ok) throw new Error(`A GC respondeu com erro ${response.status}.`);

@@ -21,13 +21,22 @@ function setup(key, games, days = 400, csrepKey = null, csrepResult = { trust_ra
       state.inFlight--;
     }
     if (String(url).includes("gamersclub")) {
-      return state.gcStatus === 429 ? { ok: false, status: 429, headers: { get: () => "30" } } : { ok: true, status: 200, json: async () => ({}) };
+      return state.gcStatus === 429 ? { ok: false, status: 429, headers: { get: () => "30" } } : { ok: true, status: 200, json: async () => ({}), text: async () => "" };
     }
     if (String(url).includes("csrep.gg")) {
       assert.equal(options.headers["X-API-Key"], csrepKey);
       return { ok: true, status: 200, json: async () => ({ status: "OK", result: csrepResult }) };
     }
-    if (String(url).includes("cswatch.gg")) return { ok: true, status: 200, json: async () => ({ reputationScore: 82, riskLevel: "medium", isCheater: false, convictionCount: 0 }) };
+    // Shapes copied from the live public APIs (values made up).
+    if (String(url).includes("cswatch.gg")) return { ok: true, status: 200, json: async () => ({ reputationScore: 82, riskLevel: "medium", isCheater: false, convictionCount: 0,
+      bans: { vac: true, gameBans: 0, lastBanDays: 900 }, factors: ["Few games owned (9)", "No real name set"], personaName: "nick",
+      breakdown: [{ key: "ban_record", label: "Ban Record", weight: 0.28, score: 40 }, { key: "account_legitimacy", label: "Account Legitimacy", weight: 0.17, score: 45 }] }) };
+    if (String(url).includes("leetify.com")) {
+      if (String(url).endsWith("76561197960287931")) return { ok: false, status: 404 };
+      return { ok: true, status: 200, json: async () => ({ privacy_mode: "public", winrate: 0.6, total_matches: 776, name: "nick", ranks: { leetify: 2.53, faceit: 9, faceit_elo: 2100 },
+        rating: { aim: 70.88, positioning: 71.9, utility: 74.69, clutch: 0.15 }, recent_matches: [{ data_source: "gamers_club" }, { data_source: "matchmaking" }],
+        recent_teammates: [{ steam64_id: "76561198000000001", recent_matches_count: 11 }, { steam64_id: "76561198000000002", recent_matches_count: 2 }] }) };
+    }
     return { ok: true, status: 200, json: async () => String(url).includes("GetPlayerSummaries")
       ? { response: { players: [visibility === 3 ? { communityvisibilitystate: 3, timecreated: Math.floor(Date.now() / 1000) - days * 86400 } : { communityvisibilitystate: visibility }] } }
       : String(url).includes("GetPlayerBans")
@@ -118,6 +127,23 @@ test("CSWatch returns only public reputation fields and caches the result", asyn
   assert.equal(first.risk, "medium");
   assert.equal(second.score, 82);
   assert.equal(app.requests.length, 1);
+  assert.deepEqual({ ...first.parts }, { ban_record: 40, account_legitimacy: 45 });
+  assert.equal(first.lastBanDays, 900);
+  assert.deepEqual([...first.factors], ["Few games owned (9)", "No real name set"]);
+  assert.equal(first.personaName, undefined);
+});
+
+test("Leetify: rating, sub-ratings, FACEIT and frequent teammates; no account is remembered as missing", async () => {
+  const app = setup(null, []);
+  const found = await app.send({ type: "LEETIFY_CHECK", steamId: "76561197960287930" });
+  assert.deepEqual([found.rating, found.aim, found.faceit, found.faceitElo, found.winrate, found.matches, found.gcShare],
+    [2.53, 70.88, 9, 2100, 60, 776, 50]);
+  // Only teammates with 5+ recent matches together.
+  assert.deepEqual([...found.mates], ["76561198000000001"]);
+  assert.equal(found.name, undefined);
+  assert.deepEqual({ ...await app.send({ type: "LEETIFY_CHECK", steamId: "76561197960287931" }) }, { v: 1, missing: true });
+  await app.send({ type: "LEETIFY_CHECK", steamId: "76561197960287931" });
+  assert.equal(app.requests.filter(url => url.includes("leetify")).length, 2, "cached");
 });
 
 test("CSRep uses its own API key and returns trust separately from skill", async () => {
@@ -160,14 +186,34 @@ test("history keeps one key per player, migrates the old single object and drops
   assert.ok(app.state["player:77"]);
 });
 
-test("a 429 from the GC pauses every GC request instead of retrying", async () => {
+test("a 429 from the GC pauses every GC request and tells the page when to ask again", async () => {
   const app = setup(null, [], 400, null, undefined, 3, { gcStatus: 429 });
   const first = await app.send({ type: "GC_FETCH", path: "/api/player-card/1", format: "json" });
   assert.match(first.error, /429/);
+  assert.ok(first.retryIn > 25_000 && first.retryIn <= 30_000, "Retry-After: 30");
   app.state.gcStatus = 200;
   const second = await app.send({ type: "GC_FETCH", path: "/api/player-card/1", format: "json" });
   assert.match(second.error, /Nova tentativa em \d+ s/);
+  assert.ok(second.retryIn > 0);
   assert.equal(app.requests.filter(url => url.includes("gamersclub")).length, 1);
+  // The pause is the API lane's: profile pages still go out.
+  assert.ok((await app.send({ type: "GC_FETCH", path: "/player/1", format: "text" })).body !== undefined);
+  assert.equal(app.requests.filter(url => url.includes("gamersclub")).length, 2);
+});
+
+test("profile pages go two at a time, while the API takes six", async () => {
+  let release;
+  const app = setup(null, [], 400, null, undefined, 3, { gcHold: new Promise(resolve => { release = resolve; }) });
+  const pending = [...Array.from({ length: 4 }, (_, i) => app.send({ type: "GC_FETCH", path: `/player/${i}`, format: "text" })),
+    ...Array.from({ length: 8 }, (_, i) => app.send({ type: "GC_FETCH", path: `/api/player-card/${i}`, format: "json" }))];
+  await new Promise(resolve => setTimeout(resolve, 0));
+  // Six API calls and one page; the second page waits its 200 ms.
+  assert.equal(app.state.inFlight, 7);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal(app.state.inFlight, 8);
+  release();
+  await Promise.all(pending);
+  assert.equal(app.requests.length, 12);
 });
 
 test("Steam check without a key says so", async () => {
@@ -188,16 +234,18 @@ test("no more than six GC requests run at once; the rest wait their turn", async
   assert.equal(app.requests.length, 10);
 });
 
-// DM servers: WarmupServer card API (shape copied from the live response) and the GC warmup page.
-function dmSetup(warmup, gcHtml) {
+// DM servers: WarmupServer card API and GC /api/servers (shapes copied from the live responses).
+function dmSetup(warmup, gc) {
   let listener;
   const requests = [];
   const chrome = { runtime: { onMessage: { addListener(fn) { listener = fn; } } },
     storage: { local: { async get() { return {}; }, async set() {}, async remove() {} } } };
-  const fetch = async url => {
+  const fetch = async (url, options = {}) => {
     requests.push(String(url));
     if (String(url).includes("warmupserver")) return { ok: true, status: 200, json: async () => warmup };
-    return gcHtml == null ? { ok: false, status: 403 } : { ok: true, status: 200, text: async () => gcHtml };
+    assert.equal(options.method, "POST");
+    assert.equal(options.body, "[]");
+    return gc == null ? { ok: false, status: 403 } : { ok: true, status: 200, json: async () => gc };
   };
   vm.runInNewContext(fs.readFileSync("background.js", "utf8"), { chrome, fetch, URL, AbortController, Date, setTimeout, clearTimeout });
   const send = message => new Promise(resolve => listener(message, {}, value => resolve(JSON.parse(JSON.stringify(value)))));
@@ -226,16 +274,23 @@ test("DM servers: only São Paulo servers with a human slot free, fullest first;
   assert.equal(app.requests.length, 2, "cached for 20 s");
 });
 
-test("DM servers: the GC page is read from embedded JSON or from IPs written in the HTML", async () => {
-  const json = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { servers: [
-    { name: "GC DM 1", ip: "177.54.1.10", port: 27015, playersOnline: 10, maxPlayers: 20, map: { name: "de_inferno" } },
-    { name: "GC DM 2", ip: "177.54.1.11:27015", players: 20, maxPlayers: 20, map: "de_dust2" }] } })}</script>`;
-  const markup = `<div class="server"><h3>DM Mirage</h3><span>de_mirage</span><span>7 / 16</span><button data-ip="177.54.1.12:27020">Copiar</button></div>
-    <div class="server"><h3>DM Full</h3><span>16/16</span><span>177.54.1.13:27020</span></div>`;
-  const app = dmSetup({ cards: [] }, `<html>${json}<body>${markup}</body></html>`);
+const gcServer = (id, name, mode, port, used, slots, map = "de_mirage", mask = "155.2.189.30") => ({ filter_id: "6", server_id: id, id,
+  mask, port: String(port), slots: String(slots), slots_used: String(used), ip: mask, name, has_reserved_slots: true, type_name: "CS2",
+  mode_name: mode, map_name: map, map_image: "images/sv_maps/4", is_elite: false, ac: true });
+
+test("DM servers: GC deathmatch servers from /api/servers, connecting to mask:port; 80 %+ full flagged for subscribers", async () => {
+  const app = dmSetup({ cards: [] }, { servers: [
+    gcServer("259", "Arena 1v1", "Arena", 10007, 3, 16, "aim_multigame"),
+    gcServer("224", "DM Rifle [DUST2]", "Deathmatch", 10001, 13, 16, "de_dust2"),
+    gcServer("229", "DM Rifle [MIRAGE]", "Deathmatch", 10012, 6, 16),
+    gcServer("230", "DM Pistol HS [MIRAGE]", "Deathmatch", 10014, 16, 16),
+    { ...gcServer("231", "DM Multimod [MIRAGE]", "Deathmatch", 10011, 0, 16, "de_mirage", "gc-dm.example"), ip: "155.2.189.31" }
+  ], ac: false, pagination: { current: 1, perPage: 90, total: 5 } });
   const data = await app.send({ type: "DM_SERVERS" });
-  assert.deepEqual(data.servers.map(server => [server.source, server.address, server.humans, server.slots, server.map]),
-    [["GC", "177.54.1.10:27015", 10, 20, "de_inferno"], ["GC", "177.54.1.12:27020", 7, 16, "de_mirage"]]);
-  assert.equal(data.servers[0].name, "GC DM 1");
-  assert.deepEqual(data.sources.gc, { total: 4, open: 2, error: null });
+  assert.deepEqual(data.servers.map(server => [server.source, server.address, server.humans, server.slots, server.map, server.reserved]),
+    [["GC", "155.2.189.30:10001", 13, 16, "de_dust2", true], ["GC", "155.2.189.30:10012", 6, 16, "de_mirage", false]]);
+  assert.equal(data.servers[0].name, "DM Rifle [DUST2]");
+  assert.equal(data.servers[0].ac, true);
+  assert.deepEqual(data.sources.gc, { total: 3, open: 2, error: null });
+  assert.match(app.requests[1], /\/api\/servers\?server-type=CS2/);
 });

@@ -17,6 +17,12 @@
     </header>
     <div id="progress" class="progress" hidden><i></i></div>
 
+    <section id="quick-start" class="quick-start" hidden aria-live="polite">
+      <strong id="quick-start-title"></strong>
+      <p id="quick-start-text"></p>
+      <button id="quick-start-action" type="button"></button>
+    </section>
+
     <div id="analysis">
       <section id="baseline" class="panel own" aria-label="Sua lobby">
         <div class="own-head">
@@ -69,6 +75,7 @@
         <textarea id="diagnostic-output" rows="8" readonly hidden aria-label="Relatório de diagnóstico"></textarea>
         <button id="copy-diagnostic" type="button" class="secondary" hidden>Copiar relatório</button>
       </div>
+      <p class="hint"><a href="https://github.com/srvictorcastro/analisadorgc/blob/main/PRIVACIDADE.md" target="_blank" rel="noopener noreferrer">Política de privacidade ↗</a></p>
     </section>
   </main>
   <script src="core.js"></script>
