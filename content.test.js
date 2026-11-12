@@ -4,6 +4,12 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const { GCAnalyzer } = require("./core.js");
 
+test("match page does not start the lobby analyzer", () => {
+  vm.runInNewContext(fs.readFileSync("content.js", "utf8"), {
+    location: { pathname: "/match" }
+  });
+});
+
 function setup(playerCount, auto = false, selfHref = null, prefs = {}, defer = false, page = {}) {
   let listener;
   let apiCalls = 0;
@@ -199,7 +205,7 @@ test("higher player K/D is larger and turns red", async () => {
 
 test("room strip identifies each player's skill score and reads calibration sample size", async () => {
   const app = setup(5, true, "/jogador/999", { verdictResults: [
-    { won: true, chance: 65, modelVersion: 2 }, { won: false, chance: 55, modelVersion: 2 }, { won: true, chance: null }
+    { won: true, chance: 65, modelVersion: 3, x: { level: 0, strength: 0, kd: 0 } }, { won: false, chance: 55, modelVersion: 3, x: { level: 0, strength: 0, kd: 0 } }, { won: true, chance: null }
   ] });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal((await app.send({ type: "GET_LATEST" })).data.chanceSamples, 2);
@@ -334,7 +340,7 @@ test("an incomplete room can be chosen manually as the user's room", async () =>
 });
 
 test("a manually supplied team can be used when the user's room is not listed", async () => {
-  const app = setup(5, true, null, { verdictResults: [{ won: true, chance: 65, modelVersion: 2 }, { won: false, chance: 55, modelVersion: 2 }] });
+  const app = setup(5, true, null, { verdictResults: [{ won: true, chance: 65, modelVersion: 3, x: { level: 0, strength: 0, kd: 0 } }, { won: false, chance: 55, modelVersion: 3, x: { level: 0, strength: 0, kd: 0 } }] });
   await new Promise(resolve => setImmediate(resolve));
   await app.send({ type: "SET_OWN_PLAYERS", players: "200\n201\n202\n203\n204" });
   await new Promise(resolve => setImmediate(resolve));

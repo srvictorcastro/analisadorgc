@@ -294,9 +294,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           convictions: Number.isInteger(data.convictionCount) ? data.convictionCount : null,
           parts,
           factors: (Array.isArray(data.factors) ? data.factors : []).filter(item => typeof item === "string").slice(0, 8).map(item => item.slice(0, 60)),
-          lastBanDays: Number.isInteger(data.bans?.lastBanDays) && data.bans.lastBanDays > 0 ? data.bans.lastBanDays : null
+          lastBanDays: Number.isInteger(data.bans?.lastBanDays) && data.bans.lastBanDays > 0 ? data.bans.lastBanDays : null,
+          // CSWatch answers from its stored snapshot: "stale" = old, recomputed when someone opens the profile on
+          // the site. Kept so a stale score is asked again within hours instead of the next day.
+          stale: data.stale === true,
+          storedAt: Number.isFinite(Date.parse(data.storedAt)) ? Date.parse(data.storedAt) : null,
+          checkedAt: Date.now()
         };
-        watchCache.set(message.steamId, { value, expires: Date.now() + 300_000 });
+        watchCache.set(message.steamId, { value, expires: Date.now() + (value.stale ? 60_000 : 300_000) });
         return value;
       } catch { return { unavailable: true }; }
       finally { clearTimeout(timeout); }

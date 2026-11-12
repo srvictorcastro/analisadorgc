@@ -131,6 +131,9 @@ test("CSWatch returns only public reputation fields and caches the result", asyn
   assert.equal(first.lastBanDays, 900);
   assert.deepEqual([...first.factors], ["Few games owned (9)", "No real name set"]);
   assert.equal(first.personaName, undefined);
+  // When it was read, so the content script knows when to ask again; a fresh snapshot is not stale.
+  assert.equal(first.stale, false);
+  assert.ok(Number.isFinite(first.checkedAt));
 });
 
 test("Leetify: rating, sub-ratings, FACEIT and frequent teammates; no account is remembered as missing", async () => {

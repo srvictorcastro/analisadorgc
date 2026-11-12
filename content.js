@@ -1,5 +1,8 @@
 ﻿(() => {
   "use strict";
+  // The match veto screen has player columns that resemble lobby cards.
+  // Its dedicated match-veto.js handles that page.
+  if (/^\/match(?:\/|$)/i.test(location.pathname)) return;
   const GC = globalThis.GCAnalyzer;
   const cache = new Map();
   const lobbyPath = /\/(?:lobby|lobbies|ranked|hub)(?:\/|$)/i;
@@ -16,6 +19,7 @@
   const RECENT_TTL = 10 * 60_000;
   const SLOW_TTL = 6 * 60 * 60_000;
   const STEAM_TTL = 24 * 60 * 60_000;
+  const WATCH_TTL = 6 * 60 * 60_000;
   const DATA_VERSION = 4;
   let roomKey = 0;
   let progress = { total: 0, completed: 0 };
@@ -317,7 +321,11 @@
       (await chrome.storage.local.get("csrepApiKey"))?.csrepApiKey);
     const steamDue = Boolean(steamId && (saved.steam?.v !== 2 || !(Date.now() - (saved.steam?.checkedAt || 0) < STEAM_TTL)));
     // Snapshots from before CSWatch's breakdown (watch.v 2) and Leetify are completed at once, then daily with Steam.
-    const watchDue = steamDue || Boolean(steamId && saved.watch?.v !== 2);
+    // CSWatch every 6 hours (its score changes with every rescan on the site), and within the hour while its
+    // answer was a stale snapshot.
+    const watchAge = Date.now() - (saved.watch?.checkedAt || 0);
+    const watchDue = steamDue || Boolean(steamId && (saved.watch?.v !== 2 || !(watchAge < WATCH_TTL) ||
+      (saved.watch?.stale && !(watchAge < 3_600_000))));
     const leetifyDue = steamDue || Boolean(steamId && saved.leetify === undefined);
     const recentDue = saved.dataVersion !== DATA_VERSION || !(Date.now() - (saved.lastMatchCheckedAt || 0) < RECENT_TTL);
     if (!repDue && !steamDue && !watchDue && !leetifyDue && !recentDue) return saved;
@@ -336,7 +344,12 @@
     if (rep.value && !rep.value.unavailable) { result.rep = rep.value; changed = true; }
     // Only a complete Steam answer replaces the saved one.
     if (steam.value?.v === 2 || steam.value?.noKey) { result.steam = steam.value; changed ||= steam.value.v === 2; }
-    if (watch.value && !watch.value.unavailable) { result.watch = watch.value; changed ||= saved.watch?.v !== 2; }
+    // A new score or new parts are saved too (only the format change used to be).
+    if (watch.value && !watch.value.unavailable) {
+      changed ||= saved.watch?.v !== 2 || saved.watch?.score !== watch.value.score || saved.watch?.stale !== watch.value.stale ||
+        JSON.stringify(saved.watch?.parts || {}) !== JSON.stringify(watch.value.parts || {}) || !saved.watch?.checkedAt;
+      result.watch = watch.value;
+    }
     if (leetify.value && !leetify.value.unavailable) { result.leetify = leetify.value; changed = true; }
     if (recent.value) { Object.assign(result, recent.value); changed = true; }
     if (changed) {
@@ -618,8 +631,8 @@
     const block = el("div", "chance-block");
     const row = el("span", "ch");
     row.style.setProperty("--k", chance.accountAlertExcluded ? TONES.neutral : TONES[chance.tone]);
-    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D de dois meses" : ""}${chance.withForm ? " e na forma recente" : ""}. ` +
-      `${chance.calibrated ? "Ajustada pelos resultados anteriores deste modelo. " : "Ainda sem ajuste por resultados suficientes. "}Confira os Acertos do painel.`;
+    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D de dois meses" : ""}. ` +
+      `${chance.calibrated ? "Pesos reajustados com as suas partidas verificadas. " : "Os pesos se reajustam sozinhos após 15 partidas verificadas. "}Confira os Acertos do painel.`;
     const bar = el("span", "bar");
     const fill = el("i");
     fill.style.width = `${chance.value}%`;
@@ -635,7 +648,7 @@
     const list = el("div", "skills-list");
     for (const { name, skill } of skills) {
       const player = el("span", `skill-player${skill ? "" : " missing"}`);
-      player.title = `${name}: ${skill ? `Nível de jogo ${skill.score}/100 · ${skill.tier}${skill.lowSample ? " · amostra pequena" : ""}` : "nível de jogo sem dados suficientes"}`;
+      player.title = `${name}: ${skill ? `Nível de jogo ${skill.score}/100 · ${skill.tier}${skill.top ? ` · ${skill.top.elite ? "Elite, " : ""}${skill.top.label}` : ""}${skill.lowSample ? " · amostra pequena" : ""}` : "nível de jogo sem dados suficientes"}`;
       player.setAttribute("aria-label", player.title);
       player.append(el("b", "", skill ? String(skill.score) : "—"), el("small", "", name));
       list.append(player);
@@ -971,7 +984,7 @@
         box.append(ours);
       }
       if (rooms.some(({ lobby }) => Number.isFinite(lobby.summary?.strength))) {
-        box.append(el("p", "explain", "Nota do time (0–100) = média do desempenho dos jogadores. O número entre parênteses é a diferença para sua equipe."));
+        box.append(el("p", "explain", "Nota do time (0–100) = média do impacto dos jogadores na GC (50 = jogador mediano). O número entre parênteses é a diferença para sua equipe."));
       }
       if (!rooms.length) box.append(el("p", "empty", latest ? "Nenhuma lobby completa na página." : "Procurando lobbies…"));
       else {

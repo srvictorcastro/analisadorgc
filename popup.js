@@ -67,7 +67,7 @@
   const kdTone = kd => !Number.isFinite(kd) ? "muted" : kd < 0.9 ? "good" : kd >= 1.15 ? "bad" : "";
   const ICONS = { good: "✓", warn: "!", bad: "✕", neutral: "?", loading: "…" };
   const FACT_HINTS = { level: "Nível médio GC (diferença para a sua equipe)", kd: "K/D da equipe nos últimos dois meses (diferença para a sua)",
-    strength: "Nota do time: média das notas de jogo (0–100) dos jogadores. Inclui K/D e vitórias; ADR, KAST, CSRep e Leetify entram quando disponíveis. A diferença compara com sua equipe.", accounts: "Contas checadas na Steam sem alerta",
+    strength: "Nota do time: média das notas de jogo (0–100) dos jogadores = percentil de impacto na GC (K/D, ADR, multi-kills, first kills, KAST, Leetify). A diferença compara com sua equipe.", accounts: "Contas checadas na Steam sem alerta",
     history: "Partidas recentes da sua equipe contra jogadores desta sala",
     form: "Até 10 resultados por jogador; uma partida jogada em conjunto conta uma vez para cada jogador", star: "Melhor jogador pelo nível de jogo, com o K/D de dois meses" };
   // Key figures as chips (GCAnalyzer.lobbyFacts); green favours the user's team, red the other room.
@@ -86,8 +86,8 @@
   function chanceBar(chance) {
     const block = node("div", "chance-block");
     const row = node("div", `chance ${chance.accountAlertExcluded ? "neutral" : chance.tone}`);
-    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D de dois meses" : ""}${chance.withForm ? " e na forma recente" : ""}. ` +
-      `${chance.calibrated ? "Ajustada pelos resultados anteriores deste modelo. " : "Ainda sem ajuste por resultados suficientes. "}Confira os Acertos.`;
+    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D de dois meses" : ""}. ` +
+      `${chance.calibrated ? "Pesos reajustados com as suas partidas verificadas. " : "Os pesos se reajustam sozinhos após 15 partidas verificadas. "}Confira os Acertos.`;
     const bar = node("span", "chance-bar");
     bar.append(node("i"));
     bar.firstChild.style.width = `${chance.value}%`;
@@ -288,7 +288,7 @@
     // The colours compare a room with the user's team, so the team's own figures stay neutral (accounts excepted).
     stats.append(facts(GCAnalyzer.lobbyFacts(data.own).map(fact => fact.key === "accounts" ? fact : { ...fact, tone: "" })));
     if (Number.isFinite(data.own.summary?.strength)) stats.append(node("p", "stat-explain",
-      "Nota do time (0–100) = média das notas de jogo dos jogadores. Usa K/D e vitórias; ADR, KAST e outras métricas entram quando disponíveis."));
+      "Nota do time (0–100) = média das notas de jogo dos jogadores (percentil de impacto na GC: K/D, ADR, multi-kills, first kills, KAST, Leetify)."));
     const best = data.own.maps?.ranked.filter(entry => entry.matches >= 5).slice(0, 3) || [];
     if (best.length) {
       const line = node("p", "maps");
@@ -394,6 +394,13 @@
         node("span", "", `${band.wins}/${band.matches}`));
       row.lastChild.append(node("strong", "", `${band.rate}%`));
       calibration.append(row);
+    }
+    // Quality of the chance itself: Brier (0.25 = always "50%") and how often the favoured side won.
+    if (summary.brier !== null) {
+      const quality = node("p", "hint", [`Erro da previsão (Brier): ${String(summary.brier).replace(".", ",")} — chutar 50% dá 0,25; menor é melhor.`,
+        summary.favourite ? `O favorito venceu ${summary.favourite.rate}% de ${plural(summary.favourite.matches, "partida")}.` : null]
+        .filter(Boolean).join(" "));
+      calibration.append(quality);
     }
     const recent = node("ul", "acc-recent");
     for (const result of summary.recent) {

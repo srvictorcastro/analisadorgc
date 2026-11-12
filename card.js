@@ -54,6 +54,10 @@
     .gcx-caption { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--gcx-muted); }
     .gcx-skill-top strong { font-size: 15px; font-weight: 800; color: var(--gcx-c); }
     .gcx-skill-top strong small { font-size: 11px; font-weight: 700; margin-left: 4px; }
+    .gcx-pro { color: #facc15; }
+    .gcx-top { display: inline-block; margin: 2px 0 4px; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 700;
+      letter-spacing: .03em; color: var(--gcx-muted); border: 1px solid currentColor; }
+    .gcx-top.gcx-elite { color: #38bdf8; background: rgba(56, 189, 248, .12); }
     .gcx-bar { position: relative; height: 8px; margin: 5px 0 4px; border-radius: 4px; background: var(--gcx-soft);
       border: 1px solid var(--gcx-line); overflow: hidden; }
     .gcx-bar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--gcx-c); }
@@ -112,7 +116,8 @@
   }
 
   const TIER_COLORS = { Elite: "#38bdf8", "Muito bom": "#4ade80", Bom: "#a3e635", "Médio": "#fbbf24", Fraco: "#ff7a6b" };
-  // "Nível de jogo": GCAnalyzer.skillScore (K/D, ADR, KAST, HLTV 2.0 from CSRep, win rate) as a 0–100 bar.
+  // "Nível de jogo": GCAnalyzer.skillScore — impact (K/D, ADR, multi-kills, first kills, KAST, Leetify) as a
+  // percentile among GC players, with the comparison to the player's own level below.
   function skill(player) {
     const result = root.GCAnalyzer?.skillScore?.(player);
     if (!result) return null;
@@ -122,6 +127,9 @@
     const value = el("strong", "", String(result.score));
     value.append(el("small", "", result.tier));
     top.append(el("span", "gcx-caption", "Nível de jogo"), value);
+    // Position by GC rating (points), apart from the impact score.
+    const badge = result.top ? el("div", `gcx-top${result.top.elite ? " gcx-elite" : ""}`, `${result.top.elite ? "Elite · " : ""}${result.top.label}`) : null;
+    if (badge) badge.title = "Posição pelo rating GC entre ~10 mil jogadores vistos pela extensão";
     const bar = el("div", "gcx-bar");
     bar.setAttribute("role", "meter");
     bar.setAttribute("aria-valuemin", "0");
@@ -133,8 +141,10 @@
     bar.append(fill);
     const ticks = el("div", "gcx-ticks");
     for (const label of ["Fraco", "Médio", "Bom", "Muito bom", "Elite"]) ticks.append(el("span", "", label));
-    const basis = el("div", "gcx-basis", `Base: ${result.basis.join(", ")} · ${result.matches} partidas${result.lowSample ? " (amostra pequena)" : ""}`);
-    box.append(top, bar, ticks, basis);
+    const basis = el("div", "gcx-basis", `Melhor que ${result.score}% dos jogadores da GC · ${result.basis.join(", ")} · ${result.matches} partidas${result.lowSample ? " (amostra pequena)" : ""}`);
+    // Against the player's own level: a level 8 fragging like a level 15 shows up here.
+    const relative = result.relative ? el("div", "gcx-basis", `No Nv ${result.relative.level}: ${result.relative.tier.toLowerCase()} (média do nível K/D ${result.relative.expected.kd.toFixed(2)}, ADR ${result.relative.expected.adr})`) : null;
+    box.append(top, ...(badge ? [badge] : []), bar, ticks, basis, ...(relative ? [relative] : []));
     return box;
   }
   // CSRep: trust score plus whichever gameplay stats its API returned for this player.
@@ -203,7 +213,7 @@
     return box;
   }
   // CSWatch: the community reputation (0–100) and the parts that matter before a challenge, plus its reasons.
-  const WATCH_PARTS = [["account_legitimacy", "Conta", "Legitimidade da conta"], ["rank_trajectory", "Rank", "Trajetória de rank"],
+  const WATCH_PARTS = [["account_legitimacy", "Legitim.", "Legitimidade da conta"], ["rank_trajectory", "Rank", "Trajetória de rank"],
     ["skill_consistency", "Consistência", "Consistência de habilidade"], ["community_reports", "Denúncias", "Denúncias da comunidade"]];
   const RISK = { low: "risco baixo", medium: "risco médio", high: "risco alto" };
   // Its reasons in Portuguese; the ones that say nothing about the player (no real name, no country…) are left out.
@@ -223,7 +233,13 @@
     const box = el("div", "gcx-rep");
     box.style.setProperty("--gcx-c", watch.score >= 80 ? "var(--gcx-good)" : watch.score >= 60 ? "var(--gcx-warn)" : "var(--gcx-bad)");
     const top = el("div", "gcx-rep-top");
-    top.append(el("span", "gcx-caption", "Reputação CSWatch"), el("strong", "", [int(watch.score), RISK[watch.risk]].filter(Boolean).join(" · ")));
+    top.append(el("span", "gcx-caption", "Reputação CSWatch"), el("strong", "", [`${int(watch.score)}/100`, RISK[watch.risk]].filter(Boolean).join(" · ")));
+    // When the figure was read, and whether CSWatch itself marked it as an old snapshot (the site recomputes it
+    // when the profile is opened there, so it may show a newer number).
+    const age = Number.isFinite(watch.checkedAt) ? Date.now() - watch.checkedAt : null;
+    const ageText = age === null ? null : age < 3_600_000 ? "lido agora há pouco" : age < 86_400_000 ? `lido há ${Math.round(age / 3_600_000)} h` : `lido há ${Math.round(age / 86_400_000)} d`;
+    top.title = [ageText && `Reputação ${ageText}`, watch.stale ? "o CSWatch marcou o dado como desatualizado; o site recalcula ao abrir o perfil" : null]
+      .filter(Boolean).join(" · ");
     const bar = el("div", "gcx-bar gcx-thin");
     const fill = el("i");
     fill.style.width = `${Math.min(100, Math.max(0, watch.score))}%`;
@@ -238,8 +254,9 @@
         cell.append(el("span", "", label), el("b", watch.parts[key] < 50 ? "gcx-bad" : watch.parts[key] < 70 ? "gcx-warn" : "", int(watch.parts[key])));
         grid.append(cell);
       }
-      box.append(grid);
+      box.append(el("div", "gcx-basis", "Partes da nota (0–100 cada)"), grid);
     }
+    if (watch.stale) box.append(el("div", "gcx-basis", "Dado antigo no CSWatch: pode estar diferente no site"));
     const reasons = (watch.factors || []).map(factorText).filter(Boolean).slice(0, 3);
     if (reasons.length) box.append(el("div", "gcx-basis", reasons.join(" · ")));
     return box;
@@ -287,6 +304,14 @@
     const card = player.card || {};
     if (card.verified) meta.append(el("span", "gcx-badge gcx-verified", "✓ Verificado"));
     if (card.prime) meta.append(el("span", "gcx-badge gcx-prime", "★ Prime"));
+    // GC flags for professional players (Major) and the level the GC matchmaking really uses.
+    if (card.major || card.pro) meta.append(el("span", "gcx-badge gcx-pro", card.major ? "🏆 Pro · Major" : "🏆 Pro"));
+    if (Number.isInteger(card.matchmakingLevel) && Number.isInteger(player.level) && card.matchmakingLevel !== player.level) {
+      const gap = card.matchmakingLevel - player.level;
+      const mm = el("span", gap >= 3 ? "gcx-bad" : "", `Joga como Nv ${card.matchmakingLevel}`);
+      mm.title = "Nível que o matchmaking da GC usa para este jogador" + (gap >= 3 ? " — bem acima do nível exibido: possível smurf" : "");
+      meta.append(mm);
+    }
     if (card.role) meta.append(el("span", "", card.role));
     if (card.calibrating) meta.append(el("span", "gcx-warn", "Calibrando"));
     if (Number.isFinite(player.rating)) meta.append(el("span", "", `Rating ${int(player.rating)}`));

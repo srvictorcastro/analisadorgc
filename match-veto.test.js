@@ -13,6 +13,9 @@ test("veto suggestion follows the user's side and excludes picks and bans", () =
     ["de_nuke", "22.97% 10%"]
   ].map(([map, rates]) => {
     const parent = { textContent: `${rates} ${map}`, parentElement: null };
+    if (map === "de_nuke") parent.parentElement = {
+      textContent: `PRÉ-VETADO ${rates} ${map}`, parentElement: null
+    };
     return { children: [], textContent: map, parentElement: parent, closest: () => null };
   });
   const nick = { children: [], textContent: "GUCCIMANE", closest: () => null,
@@ -22,11 +25,13 @@ test("veto suggestion follows the user's side and excludes picks and bans", () =
     body, documentElement: {}, scripts: [{ textContent: "'plNick': 'GUCCIMANE'" }],
     querySelectorAll: () => [nick, ...cards],
     createElement(tag) { return { tag, style: {}, children: [], textContent: "", append(...nodes) { this.children.push(...nodes); },
-      setAttribute() {}, addEventListener() {}, remove() { this.isConnected = false; }, contains: () => false,
+      setAttribute() {}, addEventListener(_event, callback) { this.onClick = callback; }, remove() { this.isConnected = false; }, contains: () => false,
       attachShadow() { this.shadowRoot = { children: [], replaceChildren(...nodes) { this.children = nodes; } }; return this.shadowRoot; } }; }
   };
   let mutated;
+  const saved = new Map();
   const context = { document, location: { pathname: "/match" }, innerWidth: 1919,
+    localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     MutationObserver: class { constructor(callback) { mutated = callback; } observe() {} },
     clearTimeout() {}, setTimeout(callback) { callback(); } };
   vm.runInNewContext(fs.readFileSync("match-veto.js", "utf8"), context);
@@ -34,9 +39,16 @@ test("veto suggestion follows the user's side and excludes picks and bans", () =
     const collect = node => [node.textContent || "", ...(node.children || []).flatMap(collect)];
     return host.shadowRoot.children.flatMap(collect).join(" ");
   };
-  assert.match(text(), /Vetar de_ancient/);
-  assert.doesNotMatch(text(), /Vetar de_dust2/);
+  assert.match(text(), /Prioridade de veto: de_ancient/);
+  assert.match(text(), /Desvantagem de 23\.36 pontos percentuais/);
+  assert.doesNotMatch(text(), /Prioridade de veto: de_dust2/);
+  assert.doesNotMatch(text(), /de_nuke -12\.97 p\.p\./);
   cards[2].parentElement.textContent = "VETADO de_ancient 62.25% 38.89%";
   mutated([{ target: document.body }]);
-  assert.match(text(), /Vetar de_cache/);
+  assert.match(text(), /Prioridade de veto: de_cache/);
+  host.shadowRoot.children[1].children[0].children[1].onClick();
+  assert.equal(host.shadowRoot.children[1].textContent, "Mostrar análise do veto");
+  assert.equal(saved.get("gc-analyzer-veto-hidden"), "1");
+  host.shadowRoot.children[1].onClick();
+  assert.match(text(), /Prioridade de veto: de_cache/);
 });
