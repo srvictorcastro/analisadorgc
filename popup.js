@@ -67,7 +67,7 @@
   const kdTone = kd => !Number.isFinite(kd) ? "muted" : kd < 0.9 ? "good" : kd >= 1.15 ? "bad" : "";
   const ICONS = { good: "✓", warn: "!", bad: "✕", neutral: "?", loading: "…" };
   const FACT_HINTS = { level: "Nível médio GC (diferença para a sua equipe)", kd: "K/D da equipe nos últimos dois meses (diferença para a sua)",
-    strength: "Nota do time: média das notas de jogo (0–100) dos jogadores = percentil de impacto na GC (K/D, ADR, multi-kills, first kills, KAST, Leetify). A diferença compara com sua equipe.", accounts: "Contas checadas na Steam sem alerta",
+    strength: "Nota do time: média das notas de jogo (0–100) dos jogadores; cada nota parte do K/D mensal (1,00 = médio = 50, escala HLTV) e considera também ADR, first kills, multi-kills, KAST e Leetify. A diferença compara com sua equipe.", accounts: "Contas checadas na Steam sem alerta",
     history: "Partidas recentes da sua equipe contra jogadores desta sala",
     form: "Até 10 resultados por jogador; uma partida jogada em conjunto conta uma vez para cada jogador", star: "Melhor jogador pelo nível de jogo, com o K/D de dois meses" };
   // Key figures as chips (GCAnalyzer.lobbyFacts); green favours the user's team, red the other room.
@@ -288,7 +288,7 @@
     // The colours compare a room with the user's team, so the team's own figures stay neutral (accounts excepted).
     stats.append(facts(GCAnalyzer.lobbyFacts(data.own).map(fact => fact.key === "accounts" ? fact : { ...fact, tone: "" })));
     if (Number.isFinite(data.own.summary?.strength)) stats.append(node("p", "stat-explain",
-      "Nota do time (0–100) = média das notas de jogo dos jogadores (percentil de impacto na GC: K/D, ADR, multi-kills, first kills, KAST, Leetify)."));
+      "Nota do time (0–100) = média das notas de jogo dos jogadores (parte do K/D mensal: 1,00 = médio = 50; 1,10 bom, 1,30 muito bom, 1,40 elite)."));
     const best = data.own.maps?.ranked.filter(entry => entry.matches >= 5).slice(0, 3) || [];
     if (best.length) {
       const line = node("p", "maps");

@@ -115,9 +115,9 @@
       Number.isFinite(stats.kast) && `KAST ${pct(stats.kast)}`].filter(Boolean).join(" · ");
   }
 
-  const TIER_COLORS = { Elite: "#38bdf8", "Muito bom": "#4ade80", Bom: "#a3e635", "Médio": "#fbbf24", Fraco: "#ff7a6b" };
-  // "Nível de jogo": GCAnalyzer.skillScore — impact (K/D, ADR, multi-kills, first kills, KAST, Leetify) as a
-  // percentile among GC players, with the comparison to the player's own level below.
+  const TIER_COLORS = { Elite: "#38bdf8", "Muito bom": "#4ade80", Bom: "#a3e635", "Médio": "#e8edf5", "Abaixo da média": "#fbbf24", Fraco: "#ff7a6b" };
+  // "Nível de jogo": GCAnalyzer.skillScore — anchored on the monthly K/D (1,00 = médio, HLTV scale), with ADR,
+  // first kills, multi-kills, KAST and Leetify weighing less.
   function skill(player) {
     const result = root.GCAnalyzer?.skillScore?.(player);
     if (!result) return null;
@@ -140,10 +140,12 @@
     fill.style.width = `${result.score}%`;
     bar.append(fill);
     const ticks = el("div", "gcx-ticks");
-    for (const label of ["Fraco", "Médio", "Bom", "Muito bom", "Elite"]) ticks.append(el("span", "", label));
-    const basis = el("div", "gcx-basis", `Melhor que ${result.score}% dos jogadores da GC · ${result.basis.join(", ")} · ${result.matches} partidas${result.lowSample ? " (amostra pequena)" : ""}`);
-    // Against the player's own level: a level 8 fragging like a level 15 shows up here.
-    const relative = result.relative ? el("div", "gcx-basis", `No Nv ${result.relative.level}: ${result.relative.tier.toLowerCase()} (média do nível K/D ${result.relative.expected.kd.toFixed(2)}, ADR ${result.relative.expected.adr})`) : null;
+    for (const label of ["Fraco", "Abaixo", "Médio", "Bom", "Muito bom", "Elite"]) ticks.append(el("span", "", label));
+    const kd = String(result.kd.toFixed(2)).replace(".", ",");
+    const basis = el("div", "gcx-basis", `K/D ${kd} (${result.kdPeriod}, ${result.kdMatches} partidas) · base: ${result.basis.join(", ")}${result.lowSample ? " · amostra pequena" : ""}`);
+    // The scale the K/D is read on (HLTV, pro players) and what is typical of the player's GC level.
+    const typical = result.expected ? ` · típico do Nv ${result.level}: ${result.expected.kd.toFixed(2).replace(".", ",")}` : "";
+    const relative = el("div", "gcx-basis", `Escala HLTV: K/D 1,00 médio · 1,10 bom · 1,30 muito bom · 1,40 elite${typical}`);
     box.append(top, ...(badge ? [badge] : []), bar, ticks, basis, ...(relative ? [relative] : []));
     return box;
   }

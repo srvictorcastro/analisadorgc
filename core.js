@@ -456,7 +456,7 @@
   // A K/D gap under this is noise between two teams (one or two kills a match).
   const KD_MARGIN = 0.1;
   const inLevelWindow = gap => Number.isFinite(gap) && gap > -LEVEL_WINDOW && gap < LEVEL_WINDOW;
-  // A room whose "Força" (average Nível de jogo, 0–100, relative to each player's level) is this much above the
+  // A room whose "Força" (average Nível de jogo, 0–100, anchored on monthly K/D) is this much above the
   // user's team plays above its level more than the team does, so it is never "Boa para desafiar". 10 points is
   // half a spread per player; the match data showed no strong effect, so the rule only catches clear gaps.
   const STRONGER_BY = 10;
@@ -543,7 +543,7 @@
   // but only after 20 verified games and with a strong prior so a short streak cannot swing the prediction.
   // Model v3: a logistic model over three gaps, each oriented so that positive favours the user's team —
   //   level    (levels of average GC level; a possible smurf counted at the others' level),
-  //   strength (per 10 points of Força, the room's average Nível de jogo — already relative to each level),
+  //   strength (per 10 points of Força, the room's average Nível de jogo — anchored on monthly K/D),
   //   kd       (two-month team K/D, capped at ±0.6 and shrunk by sample size: 15 matches a player counts half).
   // Checked on 126 GC matches with stats from the month before the match (Nov 2026): only the level gap went with
   // the result (correlation +0.15); Força and K/D gaps did not (−0.10 each) and recent form was noise, so form is
@@ -780,33 +780,13 @@
     }
     return facts;
   }
-  // 0–100 "nível de jogo", RELATIVE to the player's GC level: 50 = plays like a typical player of that level.
-  // Why relative: across 10,093 GC players seen by the extension (Nov 2026) K/D, ADR and KAST rise steadily with
-  // the level (median K/D 0.73 at level 3, 1.00 at 15, 1.23 at 20), so absolute figures mostly repeat the level.
-  // What is left after the level is a stable trait (month-to-month correlation 0.69 for K/D, 0.75 for ADR) and
-  // slightly predicts later rating gains, most for players with few matches. The win rate is left out: it does not
-  // carry over from one month to the next (correlation 0.02) — the GC ladder pulls everyone towards 50%.
-  // Each metric is compared with the median of the player's level (LEVEL_NORMS) in units of the spread inside a
-  // level, capped at ±3, weighted, then shrunk towards 50 by sample size (10 matches count half).
   const monthly = (player, key) => [player.monthStats?.matches >= 5 ? player.monthDetail?.[key] : null,
     player.prevMonth?.detail?.[key], player.monthDetail?.[key]].find(Number.isFinite);
-  // Per level 1–21: median two-month K/D, monthly ADR and KAST% (levels 1–3 and 20–21 pooled).
+  // Per level 1–21: median two-month K/D, monthly ADR and KAST% (levels 1–3 and 20–21 pooled), shown on the card
+  // as what is typical for the player's level.
   const LEVEL_NORMS = [[0.73, 65, 60], [0.73, 65, 60], [0.73, 65, 60], [0.82, 68, 62], [0.86, 71, 64], [0.89, 72, 65],
     [0.91, 73, 65], [0.93, 73, 65], [0.89, 73, 65], [0.91, 72, 65], [0.95, 74, 65], [0.95, 75, 66], [0.96, 75, 66],
     [0.99, 78, 67], [1.00, 79, 67], [1.03, 80, 68], [1.05, 81, 68], [1.10, 83, 69], [1.14, 85, 69], [1.23, 91, 70], [1.23, 91, 70]];
-  const RELATIVE_METRICS = [
-    // [label, read, expected for the level, spread inside a level, weight]
-    ["K/D", player => player.stats.kd, norm => norm[0], 0.13, 0.45],
-    ["ADR", player => [monthly(player, "adr"), player.card?.stats?.adr, player.rep?.stats?.adr].find(Number.isFinite), norm => norm[1], 8.2, 0.3],
-    ["KAST", player => [monthly(player, "kast"), player.card?.stats?.kast, player.rep?.stats?.kast].find(Number.isFinite), norm => norm[2], 3, 0.1],
-    // Leetify's rating is already relative to the lobbies played (median 0.9, spread 1.7 on 601 GC players).
-    ["Leetify", player => player.leetify?.rating, () => 0.9, 1.7, 0.15],
-    // Level 20 is the GC's ceiling and spans ~2,540–3,500 points, so above it the rating is the level: points over
-    // the level-20 median (2,926, spread 86). There the win rate stops being noise too (month-to-month correlation
-    // 0.16 at level 20+, 0.03 below; median 55.7%, spread 5.9 points), since nobody above pulls them back to 50%.
-    ["Rating", player => player.level >= 20 ? player.rating : null, () => 2926, 86, 0.35],
-    ["Vitórias", player => player.level >= 20 && player.stats.matches > 0 ? player.stats.wins / player.stats.matches * 100 : null, () => 55.7, 5.9, 0.2]
-  ];
   // "Top da GC": where a GC rating falls among the 9,986 rated players the extension saw (Nov 2026). Lobby players
   // lean towards high levels, so against every GC account the real position is even higher.
   const RATING_TOPS = [[3200, 0.1], [3055, 0.5], [3011, 1], [2879, 5], [2775, 10], [2573, 25]];
@@ -815,32 +795,10 @@
     const found = RATING_TOPS.find(([min]) => rating >= min);
     return found ? { percent: found[1], elite: found[1] <= 1, label: `Top ${String(found[1]).replace(".", ",")}% da GC` } : null;
   }
-  const SKILL_SAMPLE = 10;
-  const RELATIVE_TIERS = [[80, "Bem acima"], [62, "Acima do nível"], [38, "No nível"], [20, "Abaixo do nível"], [0, "Bem abaixo"]];
-  function relativeScore(player) {
-    if (!Number.isFinite(player?.stats?.kd) || !(player.stats.matches >= 5)) return null;
-    const level = Number.isInteger(player.level) && player.level >= 1 ? Math.min(21, player.level) : null;
-    if (!level) return null;
-    const norm = LEVEL_NORMS[level - 1];
-    const parts = RELATIVE_METRICS.map(([label, read, expected, spread, weight]) => {
-      const value = read(player);
-      return { label, value, z: Number.isFinite(value) ? Math.max(-3, Math.min(3, (value - expected(norm)) / spread)) : null, weight };
-    }).filter(part => Number.isFinite(part.z));
-    const weight = parts.reduce((sum, part) => sum + part.weight, 0);
-    const z = parts.reduce((sum, part) => sum + part.z * part.weight, 0) / weight;
-    const matches = player.stats.matches;
-    const shrunk = z * matches / (matches + SKILL_SAMPLE);
-    const score = Math.round(Math.max(0, Math.min(100, 50 + 20 * shrunk)));
-    return { score, tier: RELATIVE_TIERS.find(([min]) => score >= min)[1], basis: parts.map(part => part.label),
-      level, expected: { kd: norm[0], adr: norm[1], kast: norm[2] } };
-  }
-  // The headline "nível de jogo": how strong the player is in the game, in absolute terms (how much they kill and
-  // how much impact they have), as a percentile among GC players: score 90 = better than 90% of the 8,145 GC
-  // players with 10+ matches in a month seen by the extension (Nov 2026). Each metric is placed on its GC
-  // distribution (IMPACT_QUANTILES), turned into a normal score, weighted, shrunk towards the middle by sample size
-  // (10 matches count half) and turned back into a percentile. K/D, ADR and multi-kills move together (correlation
-  // 0.88-0.92: how much they frag); first kills (opening duels) are a separate impact (0.53-0.71); KAST is
-  // consistency; HS% says nothing about strength (0.12 with K/D) and is left out, as is the win rate (noise).
+  // Impact: how much a player kills and decides rounds, placed on the distribution of 8,145 GC players with 10+
+  // matches in a month (IMPACT_QUANTILES), turned into a normal score per metric and weighted. K/D, ADR and
+  // multi-kills move together (correlation 0.88-0.92: how much they frag); first kills (opening duels) are a separate
+  // impact (0.53-0.71); KAST is consistency; HS% says nothing about strength (0.12 with K/D) and the win rate is noise.
   const QUANTILE_STEPS = [0.01, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99];
   const IMPACT_QUANTILES = {
     kd: [0.657, 0.783, 0.844, 0.91, 0.958, 0.995, 1.033, 1.072, 1.12, 1.178, 1.272, 1.365, 1.484, 1.574],
@@ -901,27 +859,92 @@
   // Spread of the weighted normal scores over the same players (correlated metrics average to less than 1), so the
   // combined figure is a real percentile again.
   const IMPACT_SPREAD = 0.9;
-  const SKILL_TIERS = [[95, "Elite"], [80, "Muito bom"], [55, "Bom"], [30, "Médio"], [0, "Fraco"]];
-  const ELITE_WITH_TOP = 80;
-  function skillScore(player) {
+  // Combined impact as a normal score over every GC player (0 = the GC median), before any shrinking.
+  function impactZ(player) {
     if (!Number.isFinite(player?.stats?.kd) || !(player.stats.matches >= 5)) return null;
     const parts = IMPACT_METRICS.map(([label, read, table, weight]) => {
       const value = read(player);
       return { label, value, z: Number.isFinite(value) ? probit(quantileRank(value, IMPACT_QUANTILES[table])) : null, weight };
     }).filter(part => Number.isFinite(part.z));
     const weight = parts.reduce((sum, part) => sum + part.weight, 0);
-    const z = parts.reduce((sum, part) => sum + part.z * part.weight, 0) / weight / IMPACT_SPREAD;
-    const matches = player.stats.matches;
-    const score = Math.round(Math.max(0, Math.min(100, normalCdf(z * matches / (matches + SKILL_SAMPLE)) * 100)));
-    const relative = relativeScore(player);
+    return { z: parts.reduce((sum, part) => sum + part.z * part.weight, 0) / weight / IMPACT_SPREAD, parts, matches: player.stats.matches };
+  }
+  // The headline "Nível de jogo" (0–100) is anchored on the MONTHLY K/D, as HLTV reads pro players: K/D 1.00 is an
+  // average player (score 50) and every step up is a better player. HLTV reference (pros, last 12 months): the
+  // average pro sits around 1.00, good starters 1.10–1.20, stars 1.25–1.35 and the very top (donk, ZywOo, m0NESY)
+  // 1.35–1.45. The GC lobbies the extension saw (10,704 players, Nov 2026) match that scale: median monthly K/D
+  // 1.03, top 10% 1.29, top 5% 1.39, top 1% 1.63.
+  // K/D carries 70% of the score; ADR 15% (it moves with K/D but also counts damage without the kill), and the
+  // impact figures (first kills, multi-kills), KAST and Leetify share the rest. Each figure becomes a 0–100 score on
+  // its own scale (SKILL_SCALES: K/D and ADR on fixed anchors, the others as a percentile among GC players).
+  // The K/D is this month's once it has 10 matches, else the last two months'. With fewer than 10 matches the score is
+  // pulled towards 50 (5 matches count 75%); from 10 on, the K/D speaks for itself.
+  const SKILL_SCALES = {
+    kd: [[0.6, 5], [0.75, 15], [0.85, 28], [0.95, 42], [1.0, 50], [1.1, 63], [1.2, 75], [1.3, 84], [1.4, 91], [1.55, 97], [1.8, 100]],
+    adr: [[55, 5], [65, 18], [72, 35], [78, 47], [80, 50], [88, 65], [95, 78], [102, 88], [110, 95], [120, 100]],
+    kast: [[58, 10], [63, 30], [67, 47], [68, 50], [71, 65], [74, 80], [78, 93], [82, 100]]
+  };
+  function onScale(value, anchors) {
+    if (value <= anchors[0][0]) return anchors[0][1] * Math.max(0, value) / anchors[0][0];
+    for (let i = 1; i < anchors.length; i++) if (value <= anchors[i][0]) {
+      const [x0, y0] = anchors[i - 1];
+      const [x1, y1] = anchors[i];
+      return y0 + (value - x0) / (x1 - x0) * (y1 - y0);
+    }
+    return anchors.at(-1)[1];
+  }
+  // The K/D the score stands on: this month with 10+ matches, else the two months together.
+  function monthlyKd(player) {
+    const month = player.monthStats;
+    if (month?.matches >= 10 && month.deaths > 0) return { kd: month.kills / month.deaths, matches: month.matches, period: "mês atual" };
+    if (Number.isFinite(player.stats?.kd) && player.stats.matches >= 5) return { kd: player.stats.kd, matches: player.stats.matches, period: "últimos 2 meses" };
+    return null;
+  }
+  const percentileOf = table => value => quantileRank(value, IMPACT_QUANTILES[table]) * 100;
+  const SKILL_METRICS = [
+    // [label, read, to 0–100, weight]
+    ["K/D", player => monthlyKd(player)?.kd, value => onScale(value, SKILL_SCALES.kd), 0.7],
+    ["ADR", player => [monthly(player, "adr"), player.card?.stats?.adr, player.rep?.stats?.adr].find(Number.isFinite), value => onScale(value, SKILL_SCALES.adr), 0.15],
+    ["First kills", perMatch("firstKills"), percentileOf("firstKills"), 0.05],
+    ["Multi-kills", perMatch("multiKills"), percentileOf("multiKills"), 0.04],
+    ["KAST", player => [monthly(player, "kast"), player.card?.stats?.kast, player.rep?.stats?.kast].find(Number.isFinite), value => onScale(value, SKILL_SCALES.kast), 0.03],
+    ["Leetify", player => player.leetify?.rating, percentileOf("leetify"), 0.03]
+  ];
+  // Tiers by score, i.e. roughly by monthly K/D: Fraco < 0.80, Abaixo da média 0.80–0.94, Médio 0.95–1.09,
+  // Bom 1.10–1.29, Muito bom 1.30–1.39, Elite 1.40+ (HLTV star level). A top-1% GC rating with a score of 80+ is Elite
+  // too: up there the K/D is made against the strongest GC players.
+  const SKILL_TIERS = [[88, "Elite"], [80, "Muito bom"], [62, "Bom"], [40, "Médio"], [20, "Abaixo da média"], [0, "Fraco"]];
+  const ELITE_WITH_TOP = 80;
+  const levelOf = player => Number.isInteger(player?.level) && player.level >= 1 ? Math.min(21, player.level) : null;
+  // Score memo: the same snapshot object is scored by many views (strip, panel, ranking, popup) on every repaint.
+  const skillMemo = new WeakMap();
+  function skillScore(player) {
+    if (!player || typeof player !== "object") return null;
+    const memo = skillMemo.get(player);
+    if (memo && memo.kd === player.stats?.kd && memo.level === player.level && memo.matches === player.stats?.matches &&
+      memo.month === player.monthStats) return memo.result;
+    const result = computeSkill(player);
+    skillMemo.set(player, { kd: player.stats?.kd, level: player.level, matches: player.stats?.matches, month: player.monthStats, result });
+    return result;
+  }
+  function computeSkill(player) {
+    const base = monthlyKd(player);
+    if (!base) return null;
+    const parts = SKILL_METRICS.map(([label, read, scale, weight]) => {
+      const value = read(player);
+      return { label, value, score: Number.isFinite(value) ? scale(value) : null, weight };
+    }).filter(part => Number.isFinite(part.score));
+    const weight = parts.reduce((sum, part) => sum + part.weight, 0);
+    const raw = parts.reduce((sum, part) => sum + part.score * part.weight, 0) / weight;
+    const shrink = Math.min(1, 0.5 + base.matches / 20);
+    const score = Math.round(Math.max(0, Math.min(100, 50 + (raw - 50) * shrink)));
     const top = gcTop(player.rating);
-    // Elite: top 5% in impact, or top 1% of the GC rating with high impact (80+). Up there the figures are made
-    // against the strongest GC players, so the same K/D is worth more than lower down.
     const tier = top?.elite && score >= ELITE_WITH_TOP ? "Elite" : SKILL_TIERS.find(([min]) => score >= min)[1];
-    return { score, tier, basis: parts.map(part => part.label),
-      matches, lowSample: matches < 15, top,
-      // Against the player's own GC level (50 = like the level), shown apart.
-      relative: relative ? { score: relative.score, tier: relative.tier, level: relative.level, expected: relative.expected } : null };
+    const level = levelOf(player);
+    const norm = level ? LEVEL_NORMS[level - 1] : null;
+    return { score, tier, kd: Math.round(base.kd * 100) / 100, kdMatches: base.matches, kdPeriod: base.period,
+      basis: parts.map(part => part.label), matches: base.matches, lowSample: base.matches < 10, top, level,
+      expected: norm ? { kd: norm[0], adr: norm[1], kast: norm[2] } : null };
   }
   function extractPlayerId(html) {
     const patterns = [
@@ -952,5 +975,5 @@
     }
     return [...players.values()];
   }
-  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, chanceCalibration, winChance, skillScore, gcTop, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
+  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, chanceCalibration, winChance, skillScore, impactZ, gcTop, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
 })(typeof module === "object" && module.exports ? module.exports : globalThis);

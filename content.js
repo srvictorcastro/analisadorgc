@@ -564,7 +564,20 @@
     notifyNewGood(data);
     renderPanel();
     scheduleTracking();
-    chrome.runtime.sendMessage({ type: "LOBBIES_UPDATED", data }, () => { void chrome.runtime.lastError; });
+    broadcast();
+  }
+  // The open popup / dashboard follow along, at most once a second (the view carries every player's snapshot, so
+  // sending it on every 300 ms repaint while rooms load was a lot of copying for nothing); they read the newest
+  // view with GET_LATEST when they open.
+  let broadcastTimer = null;
+  let broadcastAt = 0;
+  function broadcast() {
+    if (broadcastTimer) return;
+    broadcastTimer = setTimeout(() => {
+      broadcastTimer = null;
+      broadcastAt = Date.now();
+      chrome.runtime.sendMessage({ type: "LOBBIES_UPDATED", data: latest }, () => { void chrome.runtime.lastError; });
+    }, Math.max(0, 1000 - (Date.now() - broadcastAt)));
   }
   // Verdict strip on each opponent room card, so the recommendation is visible without opening the popup.
   // It sits right under the room title (where GC Booster puts its "KDR Médio" line) and never changes the card's
@@ -643,7 +656,7 @@
   }
   function playerSkills(skills) {
     const row = el("div", "skills");
-    row.title = "Nível de jogo dos jogadores (0–100)";
+    row.title = "Nível de jogo dos jogadores (0–100, K/D mensal 1,00 = 50)";
     row.append(el("span", "skills-label", "Nível de jogo por jogador"));
     const list = el("div", "skills-list");
     for (const { name, skill } of skills) {
@@ -671,9 +684,8 @@
     return line.children.length ? line : null;
   }
   // view: the verdict plus the room's figures (GC.lobbyFacts) and map plan (GC.mapPlan).
-  function paintCard(card, view) {
+  function paintCard(card, view, signature = JSON.stringify(view)) {
     const color = TONES[view.tone];
-    const signature = JSON.stringify(view);
     let host = card.querySelector("[data-gc-verdict]");
     // Every write below is a DOM mutation that wakes the observer, so an unchanged card is left untouched.
     if (host?.dataset.gcVerdict === signature && card.dataset.gcTone === view.tone) return;
@@ -714,7 +726,15 @@
   }
   // Only complete opponent rooms are marked; the user's own room is the reference, not a candidate.
   // Cards are looked up again on every pass, so a card the GC re-created still gets its strip.
+  // Ranked once per published view: the strip, the floating panel, notifications and tracking share it.
+  const verdictMemo = new WeakMap();
   function verdictsFor(data) {
+    if (data && typeof data === "object" && verdictMemo.has(data)) return verdictMemo.get(data);
+    const ranked = rankedFor(data);
+    if (data && typeof data === "object") verdictMemo.set(data, ranked);
+    return ranked;
+  }
+  function rankedFor(data) {
     return GC.rankLobbies(data?.lobbies, data?.own, data?.chanceCalibration).map(({ lobby, verdict }) => ({ lobby,
       verdict: { ...verdict, chance: verdict.chance ? { ...verdict.chance, sampleCount: data?.chanceSamples ?? 0 } : null } }));
   }
@@ -730,19 +750,30 @@
     }
     return /^\d+$/.test(String(lobby.key)) ? document.querySelector(`[data-gc-analyzer-key="${lobby.key}"]`) : null;
   }
+  // Each room's strip view is built once per published view; a DOM change on the GC page only places them again.
+  const viewMemo = new WeakMap();
+  function stripViews(data) {
+    if (!data || typeof data !== "object") return [];
+    if (viewMemo.has(data)) return viewMemo.get(data);
+    const views = verdictsFor(data).map(({ lobby, verdict }) => {
+      const skills = lobby.players.map(player => ({ name: player.name || player.id, skill: GC.skillScore(player) }));
+      const view = verdict.tone === "loading" ? { ...verdict, notes: [], facts: [], plan: null, skills }
+        : { ...verdict, facts: GC.lobbyFacts(lobby).filter(fact => fact.key === "level" || fact.key === "strength"),
+          plan: data.own ? GC.mapPlan(lobby) : null, skills };
+      return { lobby, view, signature: JSON.stringify(view) };
+    });
+    viewMemo.set(data, views);
+    return views;
+  }
   function paintCards(cards) {
     const targets = new Map();
-    for (const { lobby, verdict } of verdictsFor(latest)) {
+    for (const { lobby, view, signature } of stripViews(latest)) {
       const card = cardFor(lobby, cards);
-      if (!card) continue;
-      const skills = lobby.players.map(player => ({ name: player.name || player.id, skill: GC.skillScore(player) }));
-      targets.set(card, verdict.tone === "loading" ? { ...verdict, notes: [], facts: [], plan: null, skills }
-        : { ...verdict, facts: GC.lobbyFacts(lobby).filter(fact => fact.key === "level" || fact.key === "strength"),
-          plan: latest.own ? GC.mapPlan(lobby) : null, skills });
+      if (card) targets.set(card, { view, signature });
     }
     for (const card of painted) if (!targets.has(card)) unpaint(card);
-    for (const [card, view] of targets) {
-      try { paintCard(card, view); } catch { /* the GC is replacing this card; the next pass retries */ }
+    for (const [card, { view, signature }] of targets) {
+      try { paintCard(card, view, signature); } catch { /* the GC is replacing this card; the next pass retries */ }
     }
   }
   // The new GC card uses a vertical flex column: avatar, level, medal. Put each player's two-month K/D
@@ -984,7 +1015,7 @@
         box.append(ours);
       }
       if (rooms.some(({ lobby }) => Number.isFinite(lobby.summary?.strength))) {
-        box.append(el("p", "explain", "Nota do time (0–100) = média do impacto dos jogadores na GC (50 = jogador mediano). O número entre parênteses é a diferença para sua equipe."));
+        box.append(el("p", "explain", "Nota do time (0–100) = média das notas de jogo (K/D mensal 1,00 = médio = 50). O número entre parênteses é a diferença para sua equipe."));
       }
       if (!rooms.length) box.append(el("p", "empty", latest ? "Nenhuma lobby completa na página." : "Procurando lobbies…"));
       else {
@@ -1307,10 +1338,33 @@
     return false;
   });
   if (typeof MutationObserver !== "undefined") {
+    // The GC page changes all the time (timers, counters, animations). Changes made by the extension itself (strips,
+    // K/D badges, panel, hover card, data-gc-* markers) are ignored; text-only changes only repaint; rooms are read
+    // again only when nodes come or go, or a link/avatar changes.
+    const ours = node => {
+      const element = node?.nodeType === 1 ? node : node?.parentElement;
+      return Boolean(element && (element === tipHost || element === panelHost || tipHost?.contains(element) || panelHost?.contains(element) ||
+        element.closest?.("[data-gc-verdict],[data-gc-player-kd],#gc-analyzer-style")));
+    };
+    const ownNode = node => node?.nodeType === 1 && (node.matches?.("[data-gc-verdict],[data-gc-player-kd],#gc-analyzer-style") || node === tipHost || node === panelHost);
     new MutationObserver(records => {
-      if (tipHost && records?.length && records.every(record => record.target === tipHost || tipHost.contains(record.target))) return;
-      scheduleDecorate();
-      scheduleRefresh();
+      let repaint = !records?.length;
+      let rooms = repaint;
+      for (const record of records || []) {
+        if (ours(record.target)) continue;
+        if (record.type === "attributes") {
+          // A marker of ours that the GC wiped is put back by the repaint (which writes nothing when all is in place).
+          repaint = true;
+          if (record.attributeName === "href" || record.attributeName === "src") rooms = true;
+        } else if (record.type === "childList") {
+          const nodes = [...record.addedNodes, ...record.removedNodes];
+          if (nodes.length && nodes.every(ownNode)) continue;
+          repaint = rooms = true;
+        } else repaint = true;
+        if (rooms) break;
+      }
+      if (repaint) scheduleDecorate();
+      if (rooms) scheduleRefresh();
     }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
     document.addEventListener?.("mouseover", onHover, true);
     document.addEventListener?.("mouseout", onLeave, true);

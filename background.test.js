@@ -204,19 +204,19 @@ test("a 429 from the GC pauses every GC request and tells the page when to ask a
   assert.equal(app.requests.filter(url => url.includes("gamersclub")).length, 2);
 });
 
-test("profile pages go two at a time, while the API takes six", async () => {
+test("profile pages go two at a time, while the API takes eight", async () => {
   let release;
   const app = setup(null, [], 400, null, undefined, 3, { gcHold: new Promise(resolve => { release = resolve; }) });
   const pending = [...Array.from({ length: 4 }, (_, i) => app.send({ type: "GC_FETCH", path: `/player/${i}`, format: "text" })),
-    ...Array.from({ length: 8 }, (_, i) => app.send({ type: "GC_FETCH", path: `/api/player-card/${i}`, format: "json" }))];
+    ...Array.from({ length: 10 }, (_, i) => app.send({ type: "GC_FETCH", path: `/api/player-card/${i}`, format: "json" }))];
   await new Promise(resolve => setTimeout(resolve, 0));
-  // Six API calls and one page; the second page waits its 200 ms.
-  assert.equal(app.state.inFlight, 7);
+  // Eight API calls and one page; the second page waits its 200 ms.
+  assert.equal(app.state.inFlight, 9);
   await new Promise(resolve => setTimeout(resolve, 250));
-  assert.equal(app.state.inFlight, 8);
+  assert.equal(app.state.inFlight, 10);
   release();
   await Promise.all(pending);
-  assert.equal(app.requests.length, 12);
+  assert.equal(app.requests.length, 14);
 });
 
 test("Steam check without a key says so", async () => {
@@ -224,16 +224,16 @@ test("Steam check without a key says so", async () => {
   assert.equal((await app.send({ type: "STEAM_CHECK", steamId: "76561197960287930" })).noKey, true);
 });
 
-test("no more than six GC requests run at once; the rest wait their turn", async () => {
+test("no more than eight GC API requests run at once; the rest wait their turn", async () => {
   let release;
   const app = setup(null, [], 400, null, undefined, 3, { gcHold: new Promise(resolve => { release = resolve; }) });
   const pending = Array.from({ length: 10 }, (_, i) => app.send({ type: "GC_FETCH", path: `/api/player-card/${i}`, format: "json" }));
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(app.state.inFlight, 6);
+  assert.equal(app.state.inFlight, 8);
   release();
   const results = await Promise.all(pending);
   assert.ok(results.every(result => result.body));
-  assert.equal(app.state.maxInFlight, 6);
+  assert.equal(app.state.maxInFlight, 8);
   assert.equal(app.requests.length, 10);
 });
 

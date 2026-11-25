@@ -39,16 +39,22 @@ test("veto suggestion follows the user's side and excludes picks and bans", () =
     const collect = node => [node.textContent || "", ...(node.children || []).flatMap(collect)];
     return host.shadowRoot.children.flatMap(collect).join(" ");
   };
-  assert.match(text(), /Prioridade de veto: de_ancient/);
-  assert.match(text(), /Desvantagem de 23\.36 pontos percentuais/);
-  assert.doesNotMatch(text(), /Prioridade de veto: de_dust2/);
-  assert.doesNotMatch(text(), /de_nuke -12\.97 p\.p\./);
+  assert.match(text(), /Prioridade de veto: Ancient/);
+  assert.match(text(), /desvantagem de 23,4 p\.p\. Mapas/);
+  assert.doesNotMatch(text(), /Prioridade de veto: Dust2/);
+  assert.doesNotMatch(text(), /Nuke|Dust2 |Inferno/);
+  // A map greyed out only by a class name leaves the list too.
+  cards[3].parentElement.className = "map-card is-banned";
+  mutated([{ target: document.body }]);
+  assert.match(text(), /Prioridade de veto: Ancient/);
+  assert.doesNotMatch(text(), /Cache/);
+  cards[3].parentElement.className = "map-card";
   cards[2].parentElement.textContent = "VETADO de_ancient 62.25% 38.89%";
   mutated([{ target: document.body }]);
-  assert.match(text(), /Prioridade de veto: de_cache/);
+  assert.match(text(), /Prioridade de veto: Cache/);
   host.shadowRoot.children[1].children[0].children[1].onClick();
   assert.equal(host.shadowRoot.children[1].textContent, "Mostrar análise do veto");
   assert.equal(saved.get("gc-analyzer-veto-hidden"), "1");
   host.shadowRoot.children[1].onClick();
-  assert.match(text(), /Prioridade de veto: de_cache/);
+  assert.match(text(), /Prioridade de veto: Cache/);
 });

@@ -13,18 +13,34 @@ const historyReady = chrome.storage.local.get("playerHistory").then(async ({ pla
   await chrome.storage.local.set(Object.fromEntries(Object.entries(playerHistory).map(([id, entry]) => [historyKey(id), entry])));
   await chrome.storage.local.remove("playerHistory");
 }).catch(() => {});
-// Players not seen for 30 days are dropped (checked at most once an hour), so the history doesn't grow forever.
+// Players not seen for 30 days are dropped, at most once every 12 hours. The time of the last pass is kept in
+// storage: the service worker restarts after every idle half minute, and a pass used to read the whole storage
+// (10,000+ players, ~30 MB) in one go at each restart, holding up every GC request meanwhile. Now the keys are
+// listed first and the entries read 300 at a time.
 const HISTORY_DAYS = 30;
-let prunedAt = 0;
-async function pruneHistory() {
-  if (Date.now() - prunedAt < 3_600_000) return;
-  prunedAt = Date.now();
-  const cutoff = Date.now() - HISTORY_DAYS * 86_400_000;
-  const all = await chrome.storage.local.get(null);
-  // match:{id} entries are scoreboard line-ups kept by the content script for "already played against them".
-  const old = Object.entries(all).filter(([key, entry]) => (key.startsWith("player:") && !(Date.parse(entry?.analyzedAt) > cutoff)) ||
-    (key.startsWith("match:") && !(entry?.at > cutoff))).map(([key]) => key);
-  if (old.length) await chrome.storage.local.remove(old);
+const PRUNE_EVERY = 12 * 3_600_000;
+let pruning = null;
+function pruneHistory() {
+  pruning ||= (async () => {
+    const { historyPrunedAt } = await chrome.storage.local.get("historyPrunedAt");
+    if (Date.now() - (Number(historyPrunedAt) || 0) < PRUNE_EVERY) return;
+    await chrome.storage.local.set({ historyPrunedAt: Date.now() });
+    const cutoff = Date.now() - HISTORY_DAYS * 86_400_000;
+    const keys = typeof chrome.storage.local.getKeys === "function" ? await chrome.storage.local.getKeys()
+      : Object.keys(await chrome.storage.local.get(null));
+    const tracked = keys.filter(key => key.startsWith("player:") || key.startsWith("match:"));
+    // match:{id} entries are scoreboard line-ups kept by the content script for "already played against them".
+    const old = [];
+    for (let i = 0; i < tracked.length; i += 300) {
+      const chunk = await chrome.storage.local.get(tracked.slice(i, i + 300));
+      for (const key of tracked.slice(i, i + 300)) {
+        const entry = chunk[key];
+        if (key.startsWith("player:") ? !(Date.parse(entry?.analyzedAt) > cutoff) : !(entry?.at > cutoff)) old.push(key);
+      }
+    }
+    if (old.length) await chrome.storage.local.remove(old);
+  })().finally(() => { pruning = null; });
+  return pruning;
 }
 // Stored snapshots keep only plain data: finite numbers, booleans, short strings, small arrays and objects.
 function plain(value, depth = 0) {
@@ -92,13 +108,13 @@ chrome.notifications?.onClicked.addListener(id => {
 });
 const STORED_FIELDS = ["level", "steamId", "statsMonths", "stats", "steam", "watch", "rep", "lastMatch", "lastMatchCheckedAt", "monthStats",
   "monthDetail", "maps", "card", "form", "rating", "slowCheckedAt", "dataVersion", "prevMonth", "steamLookedAt", "leetify"];
-// GC requests go in lanes across every tab; the rest wait in line. The JSON API (/api/…) takes 6 at a time. Profile
+// GC requests go in lanes across every tab; the rest wait in line. The JSON API (/api/…) takes 8 at a time. Profile
 // pages (/player/…, only read for the Steam id) are what the GC rate-limits hard: live, ~12 pages in a row and then
 // a 429 for a minute, while 180 API calls went through. So they go 2 at a time, 200 ms apart, at most 10 in a row
 // and then one every 6 s. Other pages (/lobby/partida/…) go 2 at a time. A 429 pauses only its own lane, and that
 // lane then goes one request every 300 ms for 5 more minutes.
 const GENTLE_GAP = 300;
-const LANES = { api: { slots: 6, gap: 0 }, profile: { slots: 2, gap: 200, burst: 10, refill: 6000 }, page: { slots: 2, gap: 200 } };
+const LANES = { api: { slots: 8, gap: 0 }, profile: { slots: 2, gap: 200, burst: 10, refill: 6000 }, page: { slots: 2, gap: 200 } };
 for (const lane of Object.values(LANES)) Object.assign(lane, { active: 0, waiting: [], pausedUntil: 0, gentleUntil: 0, nextStart: 0,
   tokens: lane.burst ?? 0, refilledAt: Date.now() });
 const laneOf = path => path.startsWith("/api/") ? LANES.api : path.startsWith("/player/") ? LANES.profile : LANES.page;

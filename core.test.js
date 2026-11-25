@@ -187,45 +187,40 @@ test("a very low player who drags the average down marks the room as a trap or a
   assert.deepEqual(gc.levelSpread(team([20, 20, 19, 20, 9], [1, 1, 1, 1, 0.5]), 21).trap, false);
 });
 
-test("skill score is the player's impact as a percentile among GC players", () => {
+test("skill score is anchored on the monthly K/D (HLTV scale: 1.00 = average), other figures weigh less", () => {
   assert.equal(gc.skillScore({ level: 15, stats: { kd: 1.2, matches: 3, wins: 2 } }), null);
-  // The median GC player (K/D 1.03, ADR 79.9, 4 multi-kills and 2.24 first kills a match, KAST 67.5): 50, "Médio"/"Bom" line.
-  const median = gc.skillScore({ level: 15, stats: { kd: 1.033, matches: 40, wins: 20 },
-    monthDetail: { adr: 79.9, kast: 67.5, multiKills: 159, firstKills: 90 }, monthStats: { matches: 40 } });
-  assert.ok(Math.abs(median.score - 50) <= 1);
-  assert.deepEqual(median.basis, ["K/D", "ADR", "Multi-kills", "First kills", "KAST"]);
-  // A donk-style fragger (K/D 1.7, ADR 112) is Elite whatever their level; the same numbers at level 8 too.
-  const fragger = level => gc.skillScore({ level, stats: { kd: 1.7, matches: 60, wins: 40 },
-    monthDetail: { adr: 112, kast: 76, multiKills: 180, firstKills: 130 }, monthStats: { matches: 30 } });
-  assert.deepEqual([fragger(20).tier, fragger(8).tier], ["Elite", "Elite"]);
-  assert.ok(fragger(20).score >= 98);
-  // Weak numbers are "Fraco"; the win rate and HS% don't count.
-  const weak = gc.skillScore({ level: 15, stats: { kd: 0.7, matches: 40, wins: 35 }, monthDetail: { adr: 60, hs: 70 }, monthStats: { matches: 40 } });
-  assert.equal(weak.tier, "Fraco");
-  assert.deepEqual(weak.basis, ["K/D", "ADR"]);
-  // Few matches pull the score towards the middle.
-  const few = gc.skillScore({ level: 15, stats: { kd: 0.7, matches: 6, wins: 2 } });
-  assert.ok(few.score > weak.score && few.lowSample);
-  // The comparison with the player's own level comes along: the same K/D 1.2 is far above level 8, below level 20.
-  const at = level => gc.skillScore({ level, stats: { kd: 1.2, matches: 40, wins: 20 } });
-  assert.equal(at(8).relative.tier, "Bem acima");
-  assert.ok(at(20).relative.score < 50);
-  assert.equal(at(8).score, at(20).score);
-  assert.equal(gc.skillScore({ stats: { kd: 1.2, matches: 30, wins: 15 } }).relative, null);
+  // This month's K/D once it has 10 matches; ADR moving with it as usual.
+  const at = (kd, extra = {}) => gc.skillScore({ level: 15, stats: { kd: 0.5, matches: 25 },
+    monthStats: { matches: 20, kills: Math.round(kd * 300), deaths: 300 }, monthDetail: { adr: 80 * kd ** 0.6 }, ...extra });
+  assert.deepEqual([0.7, 0.85, 1.0, 1.15, 1.3, 1.45].map(kd => at(kd).tier),
+    ["Fraco", "Abaixo da média", "Médio", "Bom", "Muito bom", "Elite"]);
+  assert.equal(at(1.0).score, 50);
+  assert.equal(at(1.0).kd, 1);
+  assert.equal(at(1.0).kdPeriod, "mês atual");
+  // The same K/D whatever the level: the level is shown apart (typical K/D of the level).
+  assert.equal(at(1.2, { level: 8 }).score, at(1.2, { level: 20 }).score);
+  assert.deepEqual(at(1.0, { level: 12 }).expected, { kd: 0.95, adr: 75, kast: 66 });
+  // ADR moves the score, but less than the K/D: K/D 1.00 with ADR 65 or 100 stays "Médio".
+  const adr = value => gc.skillScore({ stats: { kd: 1, matches: 20 }, monthStats: { matches: 20, kills: 300, deaths: 300 }, monthDetail: { adr: value } });
+  assert.ok(adr(65).score < 50 && adr(100).score > 50);
+  assert.deepEqual([adr(65).tier, adr(100).tier], ["Médio", "Médio"]);
+  // Under 10 matches this month: the two months' K/D, pulled a bit towards the middle.
+  const few = gc.skillScore({ level: 15, stats: { kd: 0.7, matches: 6 }, monthStats: { matches: 3, kills: 30, deaths: 40 } });
+  assert.equal(few.kdPeriod, "últimos 2 meses");
+  assert.ok(few.lowSample && few.score > at(0.7).score);
+  assert.deepEqual(gc.skillScore({ stats: { kd: 1.2, matches: 30 } }).basis, ["K/D"]);
 });
 
-test("top of the GC: rating badge, and Elite for a top-1% rating with high impact", () => {
-  // A pro: level 20, 3,508 points, K/D 1.48, ADR 95: top 8% in impact, top 0.1% in rating.
+test("top of the GC: rating badge, and Elite for a top-1% rating with a high score", () => {
+  // A pro: level 20, 3,508 points, K/D 1.38 this month, ADR 95.
   const pro = { level: 20, rating: 3508, stats: { kd: 1.48, matches: 94, wins: 83 },
-    monthDetail: { adr: 95, kast: 76, multiKills: 106, firstKills: 60 }, monthStats: { matches: 21 } };
+    monthDetail: { adr: 95, kast: 76, multiKills: 106, firstKills: 60 }, monthStats: { matches: 21, kills: 400, deaths: 290 } };
   const skill = gc.skillScore(pro);
-  assert.ok(skill.score >= 80 && skill.score < 95);
+  assert.ok(skill.score >= 80 && skill.score < 88);
   assert.equal(skill.tier, "Elite");
   assert.deepEqual(skill.top, { percent: 0.1, elite: true, label: "Top 0,1% da GC" });
   // Same numbers without the rating: "Muito bom".
   assert.equal(gc.skillScore({ ...pro, rating: 2600 }).tier, "Muito bom");
-  // At the level-20 ceiling the relative comparison counts the rating and the win rate.
-  assert.ok(skill.relative.score >= 80);
   assert.deepEqual([gc.gcTop(3020).label, gc.gcTop(3020).elite, gc.gcTop(2800).label, gc.gcTop(2300), gc.gcTop(null)],
     ["Top 1% da GC", true, "Top 10% da GC", null, null]);
 });
