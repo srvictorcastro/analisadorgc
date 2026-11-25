@@ -2,6 +2,12 @@
 
 Extensão Chrome Manifest V3. Na página da Gamers Club, ela acompanha mudanças nos cards e compara automaticamente as lobbies cheias com a sua equipe. As opções aparecem em ordem crescente de nível médio GC; o K/D mensal da equipe ajuda a avaliar a diferença. Quando a GC não fornece link direto para a sala, use **Localizar na página** para rolar até o card.
 
+## Download
+
+**Versão atual: 1.21.0** — [GC-Analisador-v1.21.0.zip](https://github.com/srvictorcastro/analisadorgc/raw/main/releases/GC-Analisador-v1.21.0.zip)
+
+Baixe o zip, extraia, abra `chrome://extensions`, ative **Modo do desenvolvedor** e clique em **Carregar sem compactação** escolhendo a pasta extraída. Para atualizar, extraia por cima da pasta antiga e clique em **Recarregar** no card da extensão.
+
 ## Instalação e uso
 
 1. Abra `chrome://extensions`, ative **Modo do desenvolvedor** e clique em **Carregar sem compactação**.
