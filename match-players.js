@@ -35,6 +35,9 @@
     return null;
   }
   function visiblePlayers() {
+    // The GC's match API names everybody; reading the columns misses players whose avatar has no id (animated ones).
+    const match = globalThis.GCMatch?.view();
+    if (match?.total) return { left: match.left.map(({ id, name }) => ({ id, name })), right: match.right.map(({ id, name }) => ({ id, name })) };
     const result = { left: new Map(), right: new Map() };
     const own = ownIdentity();
     for (const node of document.querySelectorAll(PLAYER_SELECTOR)) {
@@ -165,9 +168,10 @@
       row.append(open,
         item("span", "", Number.isFinite(data?.level) ? data.level : "—"),
         item("span", "", Number.isFinite(data?.kd) && data.matches > 0 ? data.kd.toFixed(2) : "—"));
+      const skill = details.get(player.id) && GC?.skillScore ? GC.skillScore(details.get(player.id)) : null;
       if (data?.error) row.title = "Dados da GC indisponíveis";
       else if (data?.pending) row.title = "Consultando dados da GC";
-      else if (data?.matches) row.title = `${data.matches} partidas nos dois meses de calendário`;
+      else if (data?.matches) row.title = `${data.matches} partidas nos dois meses de calendário${skill ? ` · Nível de jogo ${skill.score}/100 (${skill.tier})` : ""}`;
       section.append(row);
     }
     return section;
@@ -212,5 +216,6 @@
     if (records.every(record => record.target === host || host?.contains(record.target))) return;
     schedule();
   }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  globalThis.GCMatch?.onChange(schedule);
   render();
 })();

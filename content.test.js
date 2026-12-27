@@ -1,4 +1,4 @@
-﻿const test = require("node:test");
+const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -203,20 +203,17 @@ test("higher player K/D is larger and turns red", async () => {
   assert.match(badge.shadowRoot.children[0].textContent, /800 12px/);
 });
 
-test("room strip identifies each player's skill score and reads calibration sample size", async () => {
+test("room strip renders clean verdict without redundant per-player skill row and reads calibration sample size", async () => {
   const app = setup(5, true, "/jogador/999", { verdictResults: [
-    { won: true, chance: 65, modelVersion: 3, x: { level: 0, strength: 0, kd: 0 } }, { won: false, chance: 55, modelVersion: 3, x: { level: 0, strength: 0, kd: 0 } }, { won: true, chance: null }
+    { won: true, chance: 65, modelVersion: 4, x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } },
+    { won: false, chance: 55, modelVersion: 4, x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } }, { won: true, chance: null }
   ] });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal((await app.send({ type: "GET_LATEST" })).data.chanceSamples, 2);
   const host = app.card.children.find(child => "gcVerdict" in child.dataset);
   assert.ok(host);
-  const skillRow = host.shadowRoot.children[2];
-  assert.equal(skillRow.className, "skills");
-  assert.equal(skillRow.children[0].textContent, "Nível de jogo por jogador");
-  assert.equal(skillRow.children[1].children.length, 5);
-  assert.ok(skillRow.children[1].children.every((player, index) =>
-    player.title.startsWith(`Jogador ${index + 1}: `) && player.children[1].textContent === `Jogador ${index + 1}`));
+  assert.equal(host.shadowRoot.children.length, 2);
+  assert.equal(host.shadowRoot.children.some(child => child.className === "skills"), false);
 });
 
 test("a saved player shows at once and a closed month is not fetched again", async () => {
@@ -340,7 +337,10 @@ test("an incomplete room can be chosen manually as the user's room", async () =>
 });
 
 test("a manually supplied team can be used when the user's room is not listed", async () => {
-  const app = setup(5, true, null, { verdictResults: [{ won: true, chance: 65, modelVersion: 3, x: { level: 0, strength: 0, kd: 0 } }, { won: false, chance: 55, modelVersion: 3, x: { level: 0, strength: 0, kd: 0 } }] });
+  const app = setup(5, true, null, { verdictResults: [
+    { won: true, chance: 65, modelVersion: 4, x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } },
+    { won: false, chance: 55, modelVersion: 4, x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } }
+  ] });
   await new Promise(resolve => setImmediate(resolve));
   await app.send({ type: "SET_OWN_PLAYERS", players: "200\n201\n202\n203\n204" });
   await new Promise(resolve => setImmediate(resolve));
@@ -363,10 +363,10 @@ test("a manually supplied team can be used when the user's room is not listed", 
   // The full map detail stays in the panel; this matchup has no favourable map for the compact card.
   assert.equal(strip.children.find(child => child.className === "compact-map").children[0].textContent, "Mais equilibrado: Mirage ±0");
   // The level comes from the player-card API (no profile page needed), so the chance and Nv show up.
-  const chance = strip.children.find(child => child.className === "chance-block");
+  const chance = strip.children[0].children.find(child => child.className === "chance-block");
   assert.ok(chance);
-  assert.match(chance.children[1].textContent, /Estimativa experimental · 2 partidas neste modelo/);
-  assert.deepEqual(strip.children.find(child => child.className === "f").children.map(child => child.children[0].textContent), ["Nv"]);
+  assert.match(chance.children[0].title, /Estimativa experimental · 2 partidas neste modelo/);
+  assert.deepEqual(strip.children.find(child => child.className === "f").children.map(child => child.children[0].textContent), ["Nível", "K/D"]);
 });
 
 test("a new player's GC stats show before the profile page; the Steam checks fill in after it", async () => {

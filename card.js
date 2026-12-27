@@ -145,7 +145,8 @@
     const basis = el("div", "gcx-basis", `K/D ${kd} (${result.kdPeriod}, ${result.kdMatches} partidas) · base: ${result.basis.join(", ")}${result.lowSample ? " · amostra pequena" : ""}`);
     // The scale the K/D is read on (HLTV, pro players) and what is typical of the player's GC level.
     const typical = result.expected ? ` · típico do Nv ${result.level}: ${result.expected.kd.toFixed(2).replace(".", ",")}` : "";
-    const relative = el("div", "gcx-basis", `Escala HLTV: K/D 1,00 médio · 1,10 bom · 1,30 muito bom · 1,40 elite${typical}`);
+    const levelDelta = Number.isFinite(result.levelDelta) ? ` (${result.levelDelta > 0 ? "+" : ""}${result.levelDelta} pts vs nível)` : "";
+    const relative = el("div", "gcx-basis", `Escala HLTV: K/D 1,00 médio · 1,10 bom · 1,30 muito bom · 1,40 elite${typical}${levelDelta}`);
     box.append(top, ...(badge ? [badge] : []), bar, ticks, basis, ...(relative ? [relative] : []));
     return box;
   }
@@ -400,8 +401,9 @@
       const detail = extraStats(last) || (Number.isInteger(last.kills) ? `${last.kills} abates · ${last.deaths} mortes` : "");
       if (detail) rows.append(row("", detail));
     }
-    const monthExtra = extraStats(player.monthDetail) || extraStats(player.card?.stats);
-    if (monthExtra) rows.append(row("Média mês", monthExtra));
+    const usePrevMonth = !(month?.matches >= 5) && extraStats(player.prevMonth?.detail);
+    const monthExtra = usePrevMonth || extraStats(player.monthDetail) || extraStats(player.card?.stats);
+    if (monthExtra) rows.append(row(usePrevMonth ? "Mês anterior" : "Média mês", monthExtra));
     if (Number.isFinite(player.stats?.kd) && player.stats.matches) {
       rows.append(row("2 meses", `K/D ${dec(player.stats.kd)} · ${pct(player.stats.wins / player.stats.matches * 100)} vitórias`, `${player.stats.matches} partidas`));
     }

@@ -1,4 +1,4 @@
-﻿(() => {
+(() => {
   "use strict";
   // The match veto screen has player columns that resemble lobby cards.
   // Its dedicated match-veto.js handles that page.
@@ -584,37 +584,34 @@
   // layout rules; a card without a title gets an absolute overlay instead. Shadow root: the site's CSS can't reach it.
   const TONES = { good: "#3ddc84", warn: "#f5b942", bad: "#ff5c5c", neutral: "#8a94a6", loading: "#8a94a6" };
   const ICONS = { good: "✓", warn: "!", bad: "✕", neutral: "?", loading: "…" };
-  const VERDICT_CSS = `:host { all: initial; display: block; }
-    .s { display: grid; gap: 3px; padding: 5px 8px 6px; border-radius: 6px; background: rgba(13, 17, 24, .94);
-      border: 1px solid color-mix(in srgb, var(--c) 40%, transparent); border-left: 3px solid var(--c);
-      font: 500 11px/1.35 system-ui, "Segoe UI", sans-serif; color: #c9d1dc; font-variant-numeric: tabular-nums; }
-    .v { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  const VERDICT_CSS = `:host { all: initial; display: block; width: 100%; max-width: 100%; box-sizing: border-box; }
+    .s { display: grid; gap: 6px; box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 9px; border-radius: 8px;
+      background: linear-gradient(90deg, color-mix(in srgb, var(--c) 15%, #0d1118), rgba(13, 17, 24, .97) 65%);
+      border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); border-left: 4px solid var(--c);
+      font: 500 11px/1.35 system-ui, "Segoe UI", sans-serif; color: #c9d1dc; font-variant-numeric: tabular-nums; overflow: hidden; }
+    .v { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; min-width: 0; }
+    .v-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
     .i { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
-      background: var(--c); color: #0d1118; font-weight: 800; font-size: 10px; }
-    .l { flex: none; color: var(--c); font-weight: 800; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
-    .reason { color: #f5d48a; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+      background: var(--c); color: #0d1118; font-weight: 900; font-size: 10px; }
+    .l { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c); font-weight: 800; font-size: 11px; letter-spacing: .03em; text-transform: uppercase; white-space: nowrap; }
+    .reason { color: #f5d48a; font-size: 11px; min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
     .bad .reason { -webkit-line-clamp: 3; }
-    .compact-map { color: #9fc7f5; font-weight: 700; }
+    .compact-map { display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; color: #9fc7f5; font-size: 10.5px; font-weight: 650; }
     .loading .i { animation: p 1s ease-in-out infinite alternate; } @keyframes p { to { opacity: .35; } }
-    .f { display: flex; flex-wrap: wrap; gap: 1px 10px; }
-    .f span { white-space: nowrap; color: #e8edf5; font-weight: 700; }
-    .f small { margin-right: 3px; color: #8a94a6; font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
-    .f em { margin-left: 3px; font-style: normal; color: #8a94a6; }
+    .f { display: flex; flex-wrap: wrap; gap: 4px; }
+    .f span { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 5px;
+      background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .08); white-space: nowrap; color: #eef2f7; font-weight: 700; }
+    .f small { color: #8a94a6; font-size: 9.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
+    .f em { font-style: normal; font-size: 10px; font-weight: 700; color: #8a94a6; }
     .f .good em, .f .good.flat { color: #3ddc84; } .f .bad em, .f .bad.flat { color: #ff5c5c; }
-    .ch { display: flex; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
-    .ch small { flex: none; color: #8a94a6; font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
-    .ch .bar { position: relative; flex: 1; height: 6px; border-radius: 3px; background: #262e3b; overflow: hidden; }
+    .chance-block { display: flex; align-items: center; gap: 6px; flex: none; }
+    .ch { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+    .ch small { flex: none; color: #8a94a6; font-size: 9.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+    .ch .bar { position: relative; width: 44px; height: 5px; border-radius: 3px; background: #262e3b; overflow: hidden; }
     .ch .bar i { display: block; height: 100%; border-radius: 3px; background: var(--k); }
     .ch .bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: #0d1118; }
-    .ch b { flex: none; min-width: 30px; text-align: right; color: var(--k); font-weight: 800; }
-    .ch-note { display: block; color: #8a94a6; font-size: 9px; line-height: 1.25; }
-    .skills { margin: 5px 0 2px; font: 600 10px/1.3 system-ui, "Segoe UI", sans-serif; color: #c9d1dc; }
-    .skills-label { display: block; margin-bottom: 3px; color: #8a94a6; font-size: 9px; font-weight: 800; text-align: center; text-transform: uppercase; }
-    .skills-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
-    .skills-list .skill-player { min-width: 0; padding: 2px 1px; border: 1px solid #394150; border-radius: 4px; text-align: center; background: #161d26; }
-    .skills-list b { display: block; color: #e8edf5; font-size: 12px; }
-    .skills-list .missing b { color: #8a94a6; }
-    .skills-list small { display: block; overflow: hidden; color: #aab4c3; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }`;
+    .ch b { flex: none; color: var(--k); font-size: 12px; font-weight: 800; }
+    .ch-note { color: #7a8699; font-size: 9.5px; font-style: italic; }`;
   const painted = new Set();
   function unpaint(card) {
     card.querySelector("[data-gc-verdict]")?.remove();
@@ -625,7 +622,7 @@
     const header = card.querySelector(".CardHeader");
     if (header) {
       // The new title sits in a compact flex row; the analysis belongs below the whole header.
-      host.style.cssText = "display:block;margin:4px;max-width:calc(100% - 8px);box-sizing:border-box";
+      host.style.cssText = "display:block;width:calc(100% - 8px);max-width:calc(100% - 8px);margin:4px auto;box-sizing:border-box";
       header.insertAdjacentElement("afterend", host);
       return;
     }
@@ -643,31 +640,24 @@
   function chanceBar(chance) {
     const block = el("div", "chance-block");
     const row = el("span", "ch");
-    row.style.setProperty("--k", chance.accountAlertExcluded ? TONES.neutral : TONES[chance.tone]);
-    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D de dois meses" : ""}. ` +
+    const excluded = chance.accountAlertExcluded || chance.smurfOrTrapExcluded;
+    row.style.setProperty("--k", excluded ? TONES.neutral : TONES[chance.tone]);
+    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}${chance.smurfOrTrapExcluded ? "Não considera o risco de smurf/armadilha. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withRating ? ", no rating GC" : ""}${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D ponderado" : ""}${chance.withMaps ? ", nos mapas" : ""}${chance.withPremade ? ", no premade" : ""}. ` +
+      `Estimativa experimental · ${chance.sampleCount || 0} partida${chance.sampleCount === 1 ? "" : "s"} neste modelo. ` +
       `${chance.calibrated ? "Pesos reajustados com as suas partidas verificadas. " : "Os pesos se reajustam sozinhos após 15 partidas verificadas. "}Confira os Acertos do painel.`;
     const bar = el("span", "bar");
     const fill = el("i");
     fill.style.width = `${chance.value}%`;
     bar.append(fill);
-    row.append(el("small", "", chance.accountAlertExcluded ? "Só números" : "Vitória"), bar, el("b", "", `${chance.value}%`));
-    block.append(row, el("small", "ch-note", `Estimativa experimental · ${chance.sampleCount || 0} partida${chance.sampleCount === 1 ? "" : "s"} neste modelo`));
+    row.append(bar, el("b", "", `${chance.value}%`), el("small", "", excluded ? "só núm." : "vitória"));
+    block.append(row);
+    if (chance.enriching) block.append(el("small", "ch-note", "atualizando…"));
     return block;
   }
-  function playerSkills(skills) {
-    const row = el("div", "skills");
-    row.title = "Nível de jogo dos jogadores (0–100, K/D mensal 1,00 = 50)";
-    row.append(el("span", "skills-label", "Nível de jogo por jogador"));
-    const list = el("div", "skills-list");
-    for (const { name, skill } of skills) {
-      const player = el("span", `skill-player${skill ? "" : " missing"}`);
-      player.title = `${name}: ${skill ? `Nível de jogo ${skill.score}/100 · ${skill.tier}${skill.top ? ` · ${skill.top.elite ? "Elite, " : ""}${skill.top.label}` : ""}${skill.lowSample ? " · amostra pequena" : ""}` : "nível de jogo sem dados suficientes"}`;
-      player.setAttribute("aria-label", player.title);
-      player.append(el("b", "", skill ? String(skill.score) : "—"), el("small", "", name));
-      list.append(player);
-    }
-    row.append(list);
-    return row;
+  function plainDelta(delta) {
+    if (!delta) return null;
+    if (delta.startsWith("±")) return "igual ao seu";
+    return `${delta} vs você`;
   }
   function compactMap(view) {
     if (!view.plan) return null;
@@ -701,25 +691,29 @@
       const strip = el("div", `s ${view.tone}`);
       strip.style.setProperty("--c", color);
       const line = el("div", "v");
-      line.append(el("span", "i", ICONS[view.tone]), el("span", "l", view.label));
+      const left = el("div", "v-left");
+      left.append(el("span", "i", ICONS[view.tone]), el("span", "l", view.label));
+      line.append(left);
+      if (view.chance) line.append(chanceBar(view.chance));
       strip.append(line);
       if (view.notes.length) strip.append(el("div", "reason", view.notes[0]));
-      if (view.chance) strip.append(chanceBar(view.chance));
       if (view.facts.length) {
         const facts = el("div", "f");
         for (const fact of view.facts) {
           // The gap carries the colour; a figure without one (accounts, form…) colours its value.
+          const label = fact.key === "level" ? "Nível" : fact.label;
           const chip = el("span", fact.delta ? fact.tone : `${fact.tone} flat`);
-          chip.title = fact.hint || fact.label;
-          chip.append(el("small", "", fact.label), fact.value);
-          if (fact.delta) chip.append(el("em", "", fact.delta));
+          chip.title = fact.hint || `${label} da sala adversária comparado ao seu time`;
+          chip.append(el("small", "", label), fact.value);
+          const textDelta = plainDelta(fact.delta);
+          if (textDelta) chip.append(el("em", "", textDelta));
           facts.append(chip);
         }
         strip.append(facts);
       }
       const map = compactMap(view);
       if (map) strip.append(map);
-      host.shadowRoot.replaceChildren(el("style", "", VERDICT_CSS), strip, playerSkills(view.skills));
+      host.shadowRoot.replaceChildren(el("style", "", VERDICT_CSS), strip);
     }
     if (card.dataset.gcTone !== view.tone) card.dataset.gcTone = view.tone;
     painted.add(card);
@@ -756,10 +750,11 @@
     if (!data || typeof data !== "object") return [];
     if (viewMemo.has(data)) return viewMemo.get(data);
     const views = verdictsFor(data).map(({ lobby, verdict }) => {
-      const skills = lobby.players.map(player => ({ name: player.name || player.id, skill: GC.skillScore(player) }));
-      const view = verdict.tone === "loading" ? { ...verdict, notes: [], facts: [], plan: null, skills }
-        : { ...verdict, facts: GC.lobbyFacts(lobby).filter(fact => fact.key === "level" || fact.key === "strength"),
-          plan: data.own ? GC.mapPlan(lobby) : null, skills };
+      const enriching = lobby.players.some(player => player.steam?.pending);
+      const view = verdict.tone === "loading" ? { ...verdict, notes: [], facts: [], plan: null }
+        : { ...verdict, chance: verdict.chance ? { ...verdict.chance, enriching } : null,
+          facts: GC.lobbyFacts(lobby).filter(fact => fact.key === "level" || fact.key === "kd"),
+          plan: data.own ? GC.mapPlan(lobby) : null };
       return { lobby, view, signature: JSON.stringify(view) };
     });
     viewMemo.set(data, views);
@@ -784,13 +779,16 @@
         const id = playerFrom(slot)?.id?.toLowerCase();
         const level = slot.children[1];
         if (!id || !level) continue;
-        const stats = known.get(id)?.stats;
-        const kd = Number.isFinite(stats?.kd) && stats.matches > 0 ? stats.kd : null;
+        const player = known.get(id);
+        const stats = player?.stats;
+        const skill = player ? GC.skillScore(player) : null;
+        const kd = skill?.kd ?? (Number.isFinite(stats?.kd) && stats.matches > 0 ? stats.kd : null);
+        const expectedKd = skill?.expected?.kd ?? 1.0;
         const value = kd === null ? "—" : kd.toFixed(2);
-        const hue = kd === null ? null : Math.round(120 - Math.min(1, Math.max(0, kd - 0.5)) * 120);
+        const hue = kd === null ? null : Math.round(Math.max(0, Math.min(120, 60 - ((kd - expectedKd) / 0.35) * 60)));
         const color = hue === null ? "#8a94a6" : `hsl(${hue} 92% 68%)`;
         let host = slot.querySelector("[data-gc-player-kd]");
-        if (host?.dataset.gcPlayerKd === value) continue;
+        if (host?.dataset.gcPlayerKd === value && host.dataset.gcPlayerHue === String(hue)) continue;
         if (!host) {
           host = document.createElement("span");
           host.dataset.gcPlayerKd = "";
@@ -799,7 +797,10 @@
           level.insertAdjacentElement("afterend", host);
         }
         host.dataset.gcPlayerKd = value;
-        host.title = `K/D médio dos dois últimos meses: ${value}${stats?.matches ? ` (${stats.matches} partidas)` : ""}`;
+        host.dataset.gcPlayerHue = String(hue);
+        host.title = skill
+          ? `K/D (${skill.kdPeriod}, ${skill.kdMatches} partidas): ${value} · típico do Nv ${skill.level ?? "?"}: ${expectedKd.toFixed(2)}`
+          : `K/D médio dos dois últimos meses: ${value}${stats?.matches ? ` (${stats.matches} partidas)` : ""}`;
         const badge = el("span", "badge");
         badge.append(el("small", "", "K/D"), el("b", "", value));
         host.shadowRoot.replaceChildren(el("style", "", `:host{all:initial;display:block;text-align:center;pointer-events:none}.badge{display:grid;place-items:center;box-sizing:border-box;width:calc(100% - 2px);margin:auto;padding:2px 1px;border:1px solid ${color};border-radius:4px;background:#111a25;box-shadow:0 0 ${kd !== null && kd >= 1.2 ? 8 : 4}px color-mix(in srgb,${color} 35%,transparent)}small{color:#aab4c3;font:700 7px/1 system-ui,sans-serif}b{color:${color};font:800 12px/1.1 system-ui,sans-serif;font-variant-numeric:tabular-nums}`), badge);
@@ -809,8 +810,11 @@
   // The GC rewrites the cards' style attribute on its updates, which wiped inline styles. So cards only get data
   // markers (data-gc-tone, data-gc-hidden, data-gc-focus) and this page stylesheet draws the outline and hides rooms.
   const PAGE_CSS = [
-    ...Object.entries(TONES).map(([tone, color]) =>
-      `[data-gc-tone="${tone}"] { outline: 2px solid ${color} !important; outline-offset: -2px !important; }`),
+    `[data-gc-tone="good"] { outline: 2px solid #3ddc84 !important; outline-offset: -2px !important; box-shadow: 0 0 0 1px #3ddc84, 0 0 22px rgba(61, 220, 132, .24) !important; }`,
+    `[data-gc-tone="warn"] { outline: 2px solid #f5b942 !important; outline-offset: -2px !important; box-shadow: 0 0 0 1px rgba(245, 185, 66, .35) !important; }`,
+    `[data-gc-tone="bad"] { outline: 2px solid #ff5c5c !important; outline-offset: -2px !important; opacity: .82; }`,
+    `[data-gc-tone="neutral"] { outline: 2px solid #8a94a6 !important; outline-offset: -2px !important; }`,
+    `[data-gc-tone="loading"] { outline: 2px solid #8a94a6 !important; outline-offset: -2px !important; }`,
     "[data-gc-focus] { outline: 3px solid #51d88a !important; outline-offset: -2px !important; }",
     "[data-gc-hidden] { display: none !important; }"
   ].join("\n");
@@ -935,7 +939,7 @@
   }
   // A room's main figures in one short line: the gap to the user's team where there is one, else the value.
   // Accounts only show up when one has an alert; form and best player stay on the room strip.
-  const PANEL_FACTS = new Set(["level", "kd", "strength", "accounts", "history"]);
+  const PANEL_FACTS = new Set(["level", "rating", "kd", "strength", "accounts", "history"]);
   function factLine(lobby) {
     const facts = GC.lobbyFacts(lobby).filter(fact => PANEL_FACTS.has(fact.key) && (fact.key !== "accounts" || fact.tone === "bad"));
     if (!facts.length) return null;

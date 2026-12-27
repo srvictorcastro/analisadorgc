@@ -156,7 +156,7 @@ test("account alerts name the player and cause while numerical chance stays qual
   const verdict = gc.lobbyVerdict(lobby, { players: [] });
   assert.equal(verdict.label, "Evitar");
   assert.match(verdict.reasons[0], /P5 \(450 h de CS2.*conta Steam com 120 dias/);
-  assert.equal(verdict.chance.value, 60);
+  assert.equal(verdict.chance.value, 65);
   assert.equal(verdict.chance.accountAlertExcluded, true);
   const clean = gc.lobbyVerdict({ ...lobby, players: players.map(player => ({ ...player, steam: ok })) }, { players: [] });
   assert.equal(clean.chance.accountAlertExcluded, undefined);
@@ -182,6 +182,8 @@ test("a very low player who drags the average down marks the room as a trap or a
   assert.deepEqual(trap.reasons.slice(0, 2), ["P4 nv 8 puxa a média", "Sem ele: nível +2,0"]);
   assert.equal(gc.challengeVerdict(byId.smurf, mine).label, "Possível smurf");
   assert.match(gc.challengeVerdict(byId.smurf, mine).reasons[0], /P4 nv 12 com K\/D 1,40/);
+  assert.equal(gc.lobbyVerdict(byId.smurf, mine).chance.smurfOrTrapExcluded, true);
+  assert.equal(gc.lobbyVerdict(byId.trap, mine).chance.smurfOrTrapExcluded, true);
   assert.equal(byId.fine.status, "recommended");
   assert.equal(gc.challengeVerdict(byId.fine, mine).label, "Boa para desafiar");
   assert.deepEqual(gc.levelSpread(team([20, 20, 19, 20, 9], [1, 1, 1, 1, 0.5]), 21).trap, false);
@@ -318,7 +320,7 @@ test("a player the GC matches 3+ levels above the shown level is a possible smur
   assert.equal(verdict.label, "Possível smurf");
   assert.match(verdict.reasons[0], /P4 nv 11 jogando como nv 20 na GC/);
   // Counted at level 20 in the chance: lower than the shown average says.
-  assert.ok(gc.winChance(lobby).value < gc.winChance({ ...lobby, spread: { smurfs: [] } }).value);
+  assert.ok(gc.winChance(lobby).value < gc.winChance({ ...lobby, effectiveLevelDifference: lobby.levelDifference, spread: { smurfs: [] } }).value);
 });
 
 test("Leetify and CSWatch: premade rooms, smurfs by FACEIT level or a distrusted account, Leetify in the Força", () => {
@@ -419,7 +421,7 @@ test("a room's verdict is settled by the team's next match against it, and the h
   let log = gc.logVerdicts([], ranked, own([{ id: "50", won: true }]), 1000);
   assert.deepEqual(log.map(entry => [entry.title, entry.after]), [["Fracos", 50], ["Fortes", 50]]);
   // Seen again: the verdict and time update, the starting match stays.
-  log = gc.logVerdicts(log, [{ lobby: weak, verdict: { tone: "warn", label: "Boa, com cuidado", chance: { value: 58, modelVersion: 3, x: { level: 1, strength: 0.5, kd: 0.1 } } } }], own([{ id: "50", won: true }]), 2000);
+  log = gc.logVerdicts(log, [{ lobby: weak, verdict: { tone: "warn", label: "Boa, com cuidado", chance: { value: 58, modelVersion: 4, x: { level: 1, strength: 0.5, kd: 0.1, rating: 0, maps: 0, premade: 0 } } } }], own([{ id: "50", won: true }]), 2000);
   assert.deepEqual([log[0].label, log[0].after, log[0].seenAt], ["Boa, com cuidado", 50, 2000]);
 
   const rosters = new Map([
@@ -431,7 +433,7 @@ test("a room's verdict is settled by the team's next match against it, and the h
   const settled = gc.settleVerdicts(log, [], own(form).players, rosters, 3000);
   assert.equal(settled.changed, true);
   assert.deepEqual(settled.results, [{ matchId: "61", won: true, map: "Mirage", tone: "warn", label: "Boa, com cuidado", chance: 58,
-    modelVersion: 3, x: { level: 1, strength: 0.5, kd: 0.1 }, title: "Fracos", at: 3000 }]);
+    modelVersion: 4, x: { level: 1, strength: 0.5, kd: 0.1, rating: 0, maps: 0, premade: 0 }, title: "Fracos", at: 3000 }]);
   assert.equal(gc.chanceCalibration(settled.results).count, 1);
   assert.deepEqual(settled.log.map(entry => entry.title), ["Fortes"]);
   const again = gc.settleVerdicts(settled.log, settled.results, own(form).players, rosters, 4000);
@@ -451,16 +453,20 @@ test("a room's verdict is settled by the team's next match against it, and the h
     [["55–65%", 58, 1, 100], ["65% ou mais", 68, 2, 50]]);
 });
 
-test("win chance v3: level gap leads, K/D shrinks with few matches, weights refit on verified games", () => {
+test("win chance v4: aligned level/effectiveLevel/rating/K/D/maps/premade, bounded intercept calibration", () => {
   assert.equal(gc.winChance({ levelDifference: null, strengthDifference: 4 }), null);
   assert.deepEqual(gc.winChance({ levelDifference: 0, strengthDifference: 0 }),
-    { value: 50, tone: "warn", withStrength: true, withKd: false, calibrated: false, modelVersion: 3,
-      x: { level: 0, strength: 0, kd: 0 } });
-  assert.equal(gc.winChance({ levelDifference: -1, strengthDifference: null }).value, 54);
-  assert.equal(gc.winChance({ levelDifference: -1, strengthDifference: -10 }).value, 55);
+    { value: 50, tone: "warn", withStrength: true, withKd: false, withRating: false, withMaps: false, withPremade: false, calibrated: false, modelVersion: 4,
+      x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } });
+  assert.equal(gc.winChance({ levelDifference: -1, strengthDifference: null }).value, 55);
+  assert.equal(gc.winChance({ levelDifference: -1, strengthDifference: -10 }).value, 58);
   assert.ok(gc.winChance({ levelDifference: -1, strengthDifference: -10, kdDifference: -0.3 }).value >
     gc.winChance({ levelDifference: -1, strengthDifference: -10, kdDifference: 0.3 }).value);
   assert.equal(gc.winChance({ levelDifference: 0, formDifference: -0.2 }).value, 50);
+  // Rating, map edge, and premade size break ties on otherwise equal lobbies.
+  assert.ok(gc.winChance({ levelDifference: 0, ratingDifference: -150 }).value > 50);
+  assert.ok(gc.winChance({ levelDifference: 0, mapPick: { edge: 0.25 } }).value > 50);
+  assert.ok(gc.winChance({ levelDifference: 0, premade: 5, ownPremade: 0 }).value < 50);
   // A K/D gap from a handful of matches counts less than the same gap from many; a huge gap is capped.
   assert.ok(gc.winChance({ levelDifference: 0, kdDifference: -0.3, kdSample: 3 }).value <
     gc.winChance({ levelDifference: 0, kdDifference: -0.3, kdSample: 60 }).value);
@@ -470,23 +476,47 @@ test("win chance v3: level gap leads, K/D shrinks with few matches, weights refi
   assert.equal(gc.winChance({ levelDifference: 12, strengthDifference: 40 }).value, 15);
   // A possible smurf counts at the others' level: 5 levels under them in a room of 5 is one level of average.
   const players = Array(5).fill({});
-  assert.equal(gc.winChance({ levelDifference: -2, strengthDifference: 0, players, spread: { smurfs: [{ gap: 5 }] } }).value, 54);
+  assert.equal(gc.winChance({ levelDifference: -2, strengthDifference: 0, players, spread: { smurfs: [{ gap: 5 }] } }).value, 55);
   // Results from older models (no features) are not used; under 15 verified games nothing changes.
-  const old = Array.from({ length: 30 }, () => ({ modelVersion: 2, chance: 60, won: false }));
+  const old = Array.from({ length: 30 }, () => ({ modelVersion: 3, chance: 60, won: false, x: { level: 0, strength: 0, kd: 0 } }));
   assert.deepEqual(gc.chanceCalibration(old), { count: 0, intercept: 0, weights: null });
-  const few = Array.from({ length: 14 }, () => ({ modelVersion: 3, won: false, x: { level: 1, strength: 0, kd: 0 } }));
+  const xZero = { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 };
+  const few = Array.from({ length: 14 }, () => ({ modelVersion: 4, won: false, x: { ...xZero, level: 1 } }));
   assert.equal(gc.winChance({ levelDifference: -1 }, gc.chanceCalibration(few)).calibrated, false);
-  // The team keeps losing to rooms a level below: the level weight and the base line drop, but never flip.
-  const losing = Array.from({ length: 40 }, (_, i) => ({ modelVersion: 3, won: i % 4 === 0, x: { level: 1, strength: 0, kd: 0 } }));
+  // The team keeps losing to rooms a level below: the level weight and the base line drop, but intercept stays bounded.
+  const losing = Array.from({ length: 40 }, (_, i) => ({ modelVersion: 4, won: i % 4 === 0, x: { ...xZero, level: 1 } }));
   const fit = gc.chanceCalibration([...old, ...losing]);
   assert.equal(fit.count, 40);
-  assert.ok(fit.intercept < 0 && fit.weights.level >= 0 && fit.weights.level < 0.16);
+  assert.ok(fit.intercept < 0 && fit.intercept >= -0.18 && fit.weights.level >= 0 && fit.weights.level < 0.22);
   const adjusted = gc.winChance({ levelDifference: -1 }, fit);
   assert.equal(adjusted.calibrated, true);
-  assert.ok(adjusted.value < 50 && adjusted.value > 25);
+  assert.ok(adjusted.value <= 50 && adjusted.value > 35);
+  // Even after a losing streak, a completely even 0-gap lobby stays near 50% (45-55%).
+  const even = gc.winChance({ levelDifference: 0 }, fit);
+  assert.ok(even.value >= 45 && even.value <= 55);
   // Winning as predicted keeps the model close to its prior.
-  const fair = Array.from({ length: 40 }, (_, i) => ({ modelVersion: 3, won: i % 2 === 0, x: { level: 0, strength: 0, kd: 0 } }));
+  const fair = Array.from({ length: 40 }, (_, i) => ({ modelVersion: 4, won: i % 2 === 0, x: xZero }));
   assert.equal(gc.winChance({ levelDifference: 0 }, gc.chanceCalibration(fair)).value, 50);
+});
+
+test("balanced high-level lobby does not falsely flag typical players as bad Destaque", () => {
+  const steamOk = { hoursOk: true, ageOk: true, vacBanned: false, gameBans: 0 };
+  const player = (name, kd, matches = 20) => ({
+    name, level: 20, rating: 2900,
+    stats: { kd, matches, wins: 10, losses: 10, kills: Math.round(kd * matches * 15), deaths: matches * 15 },
+    steam: steamOk
+  });
+  const own = { roomId: "own", players: [1, 2, 3, 4, 5].map(i => player(`O${i}`, 1.22)) };
+  const balanced = { roomId: "bal", players: [1, 2, 3, 4, 5].map(i => player(`B${i}`, 1.23)) };
+  const { candidates } = gc.compareLobbies([own, balanced], "own");
+  const facts = gc.lobbyFacts(candidates[0]);
+  const star = facts.find(f => f.key === "star");
+  assert.equal(star.tone, "");
+  assert.equal(gc.winChance(candidates[0]).value, 50);
+  const ratingFact = facts.find(f => f.key === "rating");
+  assert.deepEqual([ratingFact.label, ratingFact.value, ratingFact.delta], ["Rating", "2900", "±0"]);
+  // Small K/D edge (< 0.15) does not mark "Evitar" when our rating & strength are ahead.
+  assert.equal(gc.challengeVerdict({ ...candidates[0], levelDifference: 0.1, kdDifference: 0.11, ratingDifference: -40, strengthDifference: -3 }, own).label, "Arriscada");
 });
 
 test("hit rate reports the Brier score and how often the favourite won", () => {
@@ -527,4 +557,14 @@ test("early in the month the Força uses the previous month's ADR and KAST", () 
   assert.ok(early < gc.skillScore({ ...player, prevMonth: null }).score);
   // With 5+ matches this month, this month counts.
   assert.equal(gc.skillScore({ ...player, monthStats: { matches: 5 } }).score, gc.skillScore({ ...player, prevMonth: null }).score);
+});
+test("veto plan: worst map first, never-played maps count as 50 % and are flagged as low sample", () => {
+  const player = (...maps) => ({ maps: { all: maps.map(([map, wins, matches]) => ({ map, wins, matches })) } });
+  const plan = gc.vetoPlan([player(["Dust2", 12, 37], ["Inferno", 77, 134])], [player(["Dust2", 14, 32], ["Inferno", 26, 48], ["Nuke", 9, 10])],
+    ["de_inferno", "de_dust2", "de_nuke", "de_cbble"]);
+  assert.deepEqual(plan.map(entry => entry.map), ["Nuke", "Dust2", "Cbble", "Inferno"]);
+  assert.deepEqual(plan[0], { map: "Nuke", ours: null, theirs: { map: "Nuke", winRate: 90, matches: 10 }, lowSample: true, edge: -27 });
+  assert.equal(plan[1].lowSample, false);
+  assert.equal(plan[2].edge, 0);
+  assert.equal(gc.vetoPlan([{}], [player(["Nuke", 1, 2])], ["de_nuke"]), null);
 });

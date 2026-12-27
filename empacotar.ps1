@@ -3,7 +3,7 @@ param([switch]$Store)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $version = (Get-Content manifest.json -Raw -Encoding UTF8 | ConvertFrom-Json).version
-$files = "manifest.json", "background.js", "core.js", "card.js", "content.js", "match-veto.js", "match-players.js",
+$files = "manifest.json", "background.js", "core.js", "card.js", "content.js", "match-data.js", "match-veto.js", "match-players.js",
   "popup.html", "popup.css", "popup.js", "dashboard.html", "dashboard.css", "INSTALAR.txt",
   "icons/icon16.png", "icons/icon32.png", "icons/icon48.png", "icons/icon128.png"
 $folder = "GC-Analisador-v$version"

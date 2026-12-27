@@ -1,4 +1,4 @@
-﻿(function (root) {
+(function (root) {
   "use strict";
   function number(value) {
     if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
@@ -191,8 +191,14 @@
         maps.set(map, total);
       }
     }
+    const mapScore = entry => {
+      const base = shrunk(entry);
+      const coverage = withMaps.length > 0 ? Math.min(1, entry.players / withMaps.length) : 1;
+      const weight = 0.85 + 0.15 * coverage;
+      return base * weight + 0.5 * (1 - weight);
+    };
     const ranked = [...maps.values()].map(entry => ({ ...entry, winRate: Math.round(entry.wins / entry.matches * 100) }))
-      .sort((a, b) => shrunk(b) - shrunk(a) || b.matches - a.matches);
+      .sort((a, b) => mapScore(b) - mapScore(a) || b.matches - a.matches);
     if (!ranked.length) return null;
     const usual = regulars(ranked);
     return { best: ranked.find(entry => entry.matches >= 5) || ranked[0], ranked, players: withMaps.length,
@@ -221,6 +227,20 @@
     return [...names].filter(map => !skip.has(map))
       .map(map => ({ map, edge: shrunk(find(ours, map)) - shrunk(find(theirs, map)) })).filter(entry => entry.edge < 0)
       .sort((a, b) => a.edge - b.edge).slice(0, 3).map(entry => entry.map);
+  }
+  // The veto screen: the maps still open (names as the GC writes them, "de_dust2"), worst for the user's team first.
+  // edge = our shrunk win rate minus theirs, in points; a map a team never played counts as 50% for it. lowSample:
+  // a team with under 5 matches there. Null until both teams have some map history.
+  function vetoPlan(ourPlayers, theirPlayers, names) {
+    const ours = teamMaps(ourPlayers, null, 1);
+    const theirs = teamMaps(theirPlayers, null, 1);
+    if (!ours || !theirs) return null;
+    const find = (team, map) => team.ranked.find(entry => entry.map === map) || null;
+    return [...new Set(names.map(mapName).filter(Boolean))].map(map => {
+      const [mine, rival] = [find(ours, map), find(theirs, map)];
+      return { map, gap: shrunk(mine) - shrunk(rival), ours: mapFigure(mine), theirs: mapFigure(rival),
+        lowSample: Math.min(mine?.matches || 0, rival?.matches || 0) < 5 };
+    }).sort((a, b) => a.gap - b.gap).map(({ gap, ...entry }) => ({ ...entry, edge: Math.round(gap * 100) || 0 }));
   }
   // The maps the GC plays now, read from the maps of everybody's recent matches on the page, so maps that left the
   // pool drop out of the team figures. Needs 30+ recent matches and 5+ maps; otherwise no filter.
@@ -311,24 +331,47 @@
     const level = Number(match?.[1]);
     return Number.isInteger(level) && level >= 1 && level <= 100 ? level : null;
   }
+  const effectiveLevelOf = player => {
+    const shown = Number.isInteger(player?.level) && player.level > 0 ? player.level : null;
+    const matched = Number.isInteger(player?.card?.matchmakingLevel) && player.card.matchmakingLevel > 0 ? player.card.matchmakingLevel : null;
+    return shown && matched ? Math.max(shown, matched) : shown ?? matched;
+  };
   function summarizeLobby(players) {
     const levels = players.map(player => player.level).filter(level => Number.isInteger(level) && level > 0);
+    const effectiveLevels = players.map(effectiveLevelOf).filter(Number.isFinite);
+    const ratings = players.map(player => player.rating).filter(rating => Number.isFinite(rating) && rating > 0);
     const withStats = players.filter(player => Number.isFinite(player.stats?.kd) && player.stats?.matches > 0 &&
       Number.isFinite(player.stats?.kills) && Number.isFinite(player.stats?.deaths));
-    const kills = withStats.reduce((total, player) => total + player.stats.kills, 0);
-    const deaths = withStats.reduce((total, player) => total + player.stats.deaths, 0);
-    const scores = players.map(player => skillScore(player)?.score).filter(Number.isFinite);
+    // Reliability-weighted average K/D per player (w = matches / (matches + 10)), so one 80-match grinder does not
+    // drown out four 10-match teammates, while equal-sample teams match the simple mean.
+    let kdWeightedSum = 0;
+    let kdWeightTotal = 0;
+    for (const player of withStats) {
+      const base = monthlyKd(player);
+      const kdValue = base ? base.kd : player.stats.kd;
+      const matches = base ? base.matches : player.stats.matches;
+      const weight = matches / (matches + 10);
+      kdWeightedSum += kdValue * weight;
+      kdWeightTotal += weight;
+    }
+    const scores = players.map(player => skillScore(player)).filter(Boolean);
+    const deltas = scores.map(entry => entry.levelDelta).filter(Number.isFinite);
     return {
       averageLevel: levels.length ? levels.reduce((total, level) => total + level, 0) / levels.length : null,
+      effectiveAverageLevel: effectiveLevels.length ? effectiveLevels.reduce((total, level) => total + level, 0) / effectiveLevels.length : null,
       levelCount: levels.length,
-      kd: withStats.length && deaths > 0 ? kills / deaths : null,
+      averageRating: ratings.length >= Math.min(players.length, 3) ? Math.round(ratings.reduce((total, r) => total + r, 0) / ratings.length) : null,
+      ratingCount: ratings.length,
+      kd: kdWeightTotal > 0 ? kdWeightedSum / kdWeightTotal : null,
       kdCount: withStats.length,
       // Average matches per player behind the K/D (premades share matches, so a team sum would overstate it).
       kdMatches: withStats.length ? withStats.reduce((total, player) => total + player.stats.matches, 0) / withStats.length : null,
       // "Força": the room's average Nível de jogo (0–100), once all but one player have one (at least 3; a team of
       // one or two — the user alone, a duo — needs all of them).
       strength: scores.length && scores.length >= Math.min(players.length, Math.max(3, players.length - 1))
-        ? Math.round(scores.reduce((total, score) => total + score, 0) / scores.length) : null
+        ? Math.round(scores.reduce((total, entry) => total + entry.score, 0) / scores.length) : null,
+      strengthVsLevel: deltas.length && deltas.length >= Math.min(players.length, Math.max(3, players.length - 1))
+        ? Math.round(deltas.reduce((total, d) => total + d, 0) / deltas.length) : null
     };
   }
   const median = values => {
@@ -411,6 +454,7 @@
     const pool = activeMapPool(lobbies.flatMap(lobby => lobby.players));
     const ownMaps = own ? teamMaps(own.players, pool, 1) : null;
     const ourForm = own ? recentTeamForm(own.players) : null;
+    const ownPremade = own ? premadeSize(own.players) : null;
     const candidates = lobbies.filter(lobby => lobby.roomId !== ownRoomId).map(lobby => {
       const summary = summarizeLobby(lobby.players);
       const maps = teamMaps(lobby.players, pool);
@@ -420,15 +464,19 @@
       const mapAdvantage = edges.filter(entry => entry.edge >= 0.01).slice(0, 3);
       const comparable = Boolean(own) && ownSummary.levelCount === own.players.length && summary.levelCount === lobby.players.length;
       const levelDifference = comparable ? summary.averageLevel - ownSummary.averageLevel : null;
+      const effectiveLevelDifference = comparable && Number.isFinite(summary.effectiveAverageLevel) && Number.isFinite(ownSummary.effectiveAverageLevel)
+        ? summary.effectiveAverageLevel - ownSummary.effectiveAverageLevel : levelDifference;
+      const ratingDifference = own && Number.isFinite(summary.averageRating) && Number.isFinite(ownSummary?.averageRating)
+        ? summary.averageRating - ownSummary.averageRating : null;
       const kdDifference = own && ownSummary.kdCount === own.players.length && summary.kdCount === lobby.players.length &&
         ownSummary.kd !== null && summary.kd !== null ? summary.kd - ownSummary.kd : null;
       const strengthDifference = Number.isFinite(summary.strength) && Number.isFinite(ownSummary?.strength) ? summary.strength - ownSummary.strength : null;
       const kdSample = kdDifference !== null ? Math.min(summary.kdMatches, ownSummary.kdMatches) : null;
       const theirForm = recentTeamForm(lobby.players);
       const formDifference = Number.isFinite(ourForm) && Number.isFinite(theirForm) ? theirForm - ourForm : null;
-      return { ...lobby, summary, levelDifference, kdDifference, kdSample, strengthDifference, formDifference, maps, mapPick, mapAdvantage,
+      return { ...lobby, summary, levelDifference, effectiveLevelDifference, ratingDifference, kdDifference, kdSample, strengthDifference, formDifference, maps, mapPick, mapAdvantage,
         mapOrder: edges, mapVeto: mapVeto(ownMaps, maps, mapAdvantage),
-        ownMapsKnown: Boolean(ownMaps), premade: premadeSize(lobby.players),
+        ownMapsKnown: Boolean(ownMaps), premade: premadeSize(lobby.players), ownPremade,
         spread: levelSpread(lobby.players, comparable ? ownSummary.averageLevel : null),
         relative: levelDifference === null ? "unknown" : levelDifference < 0 ? "weaker" : levelDifference > 0 ? "stronger" : "equal" };
     });
@@ -524,11 +572,14 @@
     const careful = dragging.length > 0 || Boolean(lobby.premade);
     if (lobby.status === "recommended") return { tone: careful ? "warn" : "good", label: careful ? "Boa, com cuidado" : "Boa para desafiar", reasons: deltas };
     if (!Number.isFinite(level) || !Number.isFinite(kd)) return { tone: "neutral", label: "Sem comparação", reasons: ["Dados incompletos de algum jogador"] };
-    // "Evitar" needs a real margin: a K/D 0.10+ higher or a Força 5+ higher, at the same level or above. A hair
-    // above on both (Nv +0.2, K/D +0.03) is an even room, not a stronger one.
-    if (level >= 0 && (kd >= KD_MARGIN || lobby.strengthDifference >= STRONGER_BY)) return { tone: "bad", label: "Evitar", reasons: ["Mais forte", ...deltas] };
+    // "Evitar" needs a real margin: a K/D 0.10+ higher or a Força 10+ higher, at the same level or above. A hair
+    // above on both (Nv +0.2, K/D +0.03) is an even room, not a stronger one; likewise a small K/D edge (< 0.15)
+    // when our rating and Força are both ahead is balanced, not "Evitar".
+    const counterBalanced = level < 0.5 && kd < 0.15 && Number.isFinite(lobby.ratingDifference) && lobby.ratingDifference < 0 &&
+      Number.isFinite(lobby.strengthDifference) && lobby.strengthDifference < 0;
+    if (level >= 0 && ((kd >= KD_MARGIN && !counterBalanced) || lobby.strengthDifference >= STRONGER_BY)) return { tone: "bad", label: "Evitar", reasons: ["Mais forte", ...deltas] };
     if (level <= -LEVEL_WINDOW) return { tone: "warn", label: "Muito abaixo", reasons: ["Ganha pouco ponto e perde muito", ...(kd >= KD_MARGIN ? ["K/D maior"] : []), ...deltas] };
-    if (level >= LEVEL_WINDOW) return { tone: "warn", label: "Arriscada", reasons: ["Nível bem acima", ...deltas] };
+    if ((lobby.effectiveLevelDifference ?? level) >= LEVEL_WINDOW) return { tone: "warn", label: "Arriscada", reasons: ["Nível bem acima", ...deltas] };
     if (kd >= KD_MARGIN) return { tone: "warn", label: "Arriscada", reasons: ["K/D maior", ...deltas] };
     if (lobby.strengthDifference >= STRONGER_BY) return { tone: "warn", label: "Arriscada", reasons: ["Jogam melhor que o nível", ...deltas] };
     if (kd > 0) return { tone: "warn", label: "Equilibrada", reasons: ["K/D quase igual", ...deltas] };
@@ -541,34 +592,43 @@
   // Model v2 includes the level gap, team play score, two-month K/D and recent form. The latter two have modest
   // weights because they overlap with the play score. Match results from this model can correct a persistent bias,
   // but only after 20 verified games and with a strong prior so a short streak cannot swing the prediction.
-  // Model v3: a logistic model over three gaps, each oriented so that positive favours the user's team —
-  //   level    (levels of average GC level; a possible smurf counted at the others' level),
-  //   strength (per 10 points of Força, the room's average Nível de jogo — anchored on monthly K/D),
-  //   kd       (two-month team K/D, capped at ±0.6 and shrunk by sample size: 15 matches a player counts half).
-  // Checked on 126 GC matches with stats from the month before the match (Nov 2026): only the level gap went with
-  // the result (correlation +0.15); Força and K/D gaps did not (−0.10 each) and recent form was noise, so form is
-  // out and the other two have small prior weights. Each prediction keeps its features (x), and once 15 verified
-  // matches exist the weights are refitted on them (MAP logistic regression, Gaussian prior centred on these
-  // weights), so the model learns from the user's own games instead of only shifting the average.
-  const CHANCE_MODEL_VERSION = 3;
-  const CHANCE_PRIOR = { level: 0.16, strength: 0.05, kd: 0.15 };
+  // Model v4: logistic model over six aligned gaps, each oriented so that positive favours the user's team —
+  //   level    (effective GC level gap using matchmakingLevel, plus non-matched smurf & trap corrections),
+  //   strength (per 10 points of Força / Nota do time),
+  //   kd       (reliability-weighted team K/D gap, capped at ±0.6 and shrunk by sample size),
+  //   rating   (average GC rating gap in units of 150 points, separating teams at the same integer level),
+  //   maps     (shrunk winrate edge on the best playable map, capped at ±0.35),
+  //   premade  (premade stack size advantage/disadvantage).
+  // Calibration keeps intercept tightly anchored around 0 (±0.18) so a balanced 0-gap lobby stays near 50%.
+  const CHANCE_MODEL_VERSION = 4;
+  const CHANCE_PRIOR = { level: 0.22, strength: 0.12, kd: 0.35, rating: 0.12, maps: 0.4, premade: 0.15 };
   const CHANCE_KEYS = Object.keys(CHANCE_PRIOR);
   const CHANCE_MIN_FIT = 15;
   const KD_SAMPLE = 15;
   const sigmoid = z => 1 / (1 + Math.exp(-z));
   function chanceFeatures(lobby) {
     if (!Number.isFinite(lobby.levelDifference)) return null;
+    const baseLevelGap = Number.isFinite(lobby.effectiveLevelDifference) ? lobby.effectiveLevelDifference : lobby.levelDifference;
     const smurfs = lobby.spread?.smurfs || [];
     const smurfCorrection = smurfs.length && lobby.players?.length ?
-      smurfs.reduce((sum, smurf) => sum + (smurf.gap || 0), 0) / lobby.players.length : 0;
+      smurfs.reduce((sum, smurf) => {
+        const covered = smurf.matched && Number.isFinite(smurf.level) ? Math.max(0, smurf.matched - smurf.level) : 0;
+        const extra = Number.isFinite(smurf.kd) && smurf.kd >= 1.3 ? 2 : 0;
+        return sum + Math.max(0, (smurf.gap || 0) + extra - covered);
+      }, 0) / lobby.players.length : 0;
     const trapCorrection = lobby.spread?.trap && Number.isFinite(lobby.spread.coreDifference) ?
-      Math.max(0, (lobby.spread.coreDifference - lobby.levelDifference) / 2) : 0;
+      Math.max(0, (lobby.spread.coreDifference - baseLevelGap) / 2) : 0;
     const round = value => Math.round(value * 1000) / 1000 || 0;
     const kdReliability = Number.isFinite(lobby.kdSample) ? lobby.kdSample / (lobby.kdSample + KD_SAMPLE) : 1;
+    const mapEdge = Number.isFinite(lobby.mapPick?.edge) ? Math.max(-0.35, Math.min(0.35, lobby.mapPick.edge)) : 0;
+    const premadeGap = (lobby.premade || 0) - (lobby.ownPremade || 0);
     return {
-      level: round(-(lobby.levelDifference + Math.max(smurfCorrection, trapCorrection))),
+      level: round(-(baseLevelGap + Math.max(smurfCorrection, trapCorrection))),
       strength: Number.isFinite(lobby.strengthDifference) ? round(-lobby.strengthDifference / 10) : 0,
-      kd: Number.isFinite(lobby.kdDifference) ? round(-Math.max(-0.6, Math.min(0.6, lobby.kdDifference)) * kdReliability) : 0
+      kd: Number.isFinite(lobby.kdDifference) ? round(-Math.max(-0.6, Math.min(0.6, lobby.kdDifference)) * kdReliability) : 0,
+      rating: Number.isFinite(lobby.ratingDifference) ? round(-Math.max(-1.5, Math.min(1.5, lobby.ratingDifference / 150))) : 0,
+      maps: round(mapEdge),
+      premade: (lobby.premade || lobby.ownPremade) ? round(-premadeGap / 5) : 0
     };
   }
   // Solves A·v = b (small, dense) by Gaussian elimination with partial pivoting.
@@ -597,10 +657,10 @@
     const samples = (Array.isArray(results) ? results : []).filter(result => result.modelVersion === CHANCE_MODEL_VERSION &&
       result.x && CHANCE_KEYS.every(key => Number.isFinite(result.x[key])) && typeof result.won === "boolean");
     if (samples.length < CHANCE_MIN_FIT) return { count: samples.length, intercept: 0, weights: null };
-    // Parameters: intercept, then one weight per feature. The prior keeps each weight near its starting value
-    // (spread = the value itself) and the intercept near 0, so 15–30 games nudge the model and hundreds rewrite it.
+    // Parameters: intercept, then one weight per feature. The prior keeps intercept tightly near 0 (spread 0.12)
+    // and each weight near its starting value, so balanced 0-gap lobbies stay near 50% even after streaks.
     const mean = [0, ...CHANCE_KEYS.map(key => CHANCE_PRIOR[key])];
-    const precision = [1 / 0.3 ** 2, ...CHANCE_KEYS.map(key => 1 / Math.max(0.05, CHANCE_PRIOR[key]) ** 2)];
+    const precision = [1 / 0.12 ** 2, ...CHANCE_KEYS.map(key => 1 / Math.max(0.05, CHANCE_PRIOR[key]) ** 2)];
     const rows = samples.map(result => [1, ...CHANCE_KEYS.map(key => result.x[key])]);
     let theta = [...mean];
     for (let step = 0; step < 25; step++) {
@@ -622,7 +682,7 @@
     // A fitted weight never flips sign (a higher level never helps the other side) and never more than triples.
     const weights = Object.fromEntries(CHANCE_KEYS.map((key, i) =>
       [key, Math.round(Math.max(0, Math.min(CHANCE_PRIOR[key] * 3, theta[i + 1])) * 1000) / 1000]));
-    return { count: samples.length, intercept: Math.round(Math.max(-0.5, Math.min(0.5, theta[0])) * 1000) / 1000, weights };
+    return { count: samples.length, intercept: Math.round(Math.max(-0.18, Math.min(0.18, theta[0])) * 1000) / 1000, weights };
   }
   function winChance(lobby, calibration = null) {
     const x = chanceFeatures(lobby);
@@ -632,7 +692,9 @@
     const edge = (fitted ? calibration.intercept || 0 : 0) + CHANCE_KEYS.reduce((sum, key) => sum + x[key] * weights[key], 0);
     const value = Math.round(Math.min(85, Math.max(15, 100 * sigmoid(edge))));
     return { value, tone: value >= 55 ? "good" : value <= 45 ? "bad" : "warn", withStrength: Number.isFinite(lobby.strengthDifference),
-      withKd: Number.isFinite(lobby.kdDifference), calibrated: Boolean(fitted), modelVersion: CHANCE_MODEL_VERSION, x };
+      withKd: Number.isFinite(lobby.kdDifference), withRating: Number.isFinite(lobby.ratingDifference),
+      withMaps: Number.isFinite(lobby.mapPick?.edge), withPremade: Boolean(lobby.premade || lobby.ownPremade),
+      calibrated: Boolean(fitted), modelVersion: CHANCE_MODEL_VERSION, x };
   }
   // The verdict as every view shows it: with the map lines and the win chance, or with how many players are ready
   // while loading.
@@ -641,6 +703,7 @@
     if (verdict.tone !== "loading") {
       const chance = own ? winChance(lobby, calibration) : null;
       if (chance && lobby.players.some(player => accountState(player) === "fail")) chance.accountAlertExcluded = true;
+      if (chance && (lobby.spread?.smurfs?.length || lobby.spread?.trap)) chance.smurfOrTrapExcluded = true;
       return { ...verdict, maps: mapNotes(lobby, own), chance };
     }
     const ready = lobby.players.filter(player => player.stats || player.error).length;
@@ -750,11 +813,14 @@
     // A room far below isn't in the user's favour for points, so its level gap isn't green.
     if (Number.isFinite(summary.averageLevel)) facts.push({ key: "level", label: "Nv", value: decimal(summary.averageLevel, 1),
       delta: gap(lobby.levelDifference, 1), tone: lobby.levelDifference <= -LEVEL_WINDOW ? "" : favour(lobby.levelDifference) });
+    if (Number.isFinite(summary.averageRating)) facts.push({ key: "rating", label: "Rating", value: String(Math.round(summary.averageRating)),
+      delta: gap(lobby.ratingDifference, 0), tone: favour(lobby.ratingDifference),
+      hint: "Média de Rating GC da sala. Ajuda a desempatar salas do mesmo nível." });
     if (Number.isFinite(summary.kd)) facts.push({ key: "kd", label: "K/D", value: decimal(summary.kd, 2),
       delta: gap(lobby.kdDifference, 2), tone: favour(lobby.kdDifference) });
     if (Number.isFinite(summary.strength)) facts.push({ key: "strength", label: "Nota do time", value: `${summary.strength}/100`,
       delta: gap(lobby.strengthDifference, 0), tone: favour(lobby.strengthDifference),
-      hint: "Média das notas de jogo (0–100) dos jogadores. Considera K/D e vitórias; ADR, KAST, CSRep e Leetify entram quando disponíveis. A diferença compara esta sala com a sua equipe." });
+      hint: `Média das notas de jogo (0–100) dos jogadores. Considera K/D e vitórias; ADR, KAST, CSRep e Leetify entram quando disponíveis. A diferença compara esta sala com a sua equipe.${Number.isFinite(summary.strengthVsLevel) ? ` Esta sala está ${summary.strengthVsLevel > 0 ? "+" : ""}${summary.strengthVsLevel} frente ao típico do nível.` : ""}` });
     const states = lobby.players.map(accountState);
     const flagged = states.filter(state => state === "fail").length;
     const passed = states.filter(state => state === "pass").length;
@@ -768,11 +834,15 @@
       facts.push({ key: "form", label: "Forma", value: `${rate}% · ${form.length} registros`,
         tone: rate >= 55 ? "bad" : rate <= 45 ? "good" : "" });
     }
-    // The room's best player by Nível de jogo, with their two-month K/D.
+    // The room's best player by Nível de jogo, with their two-month K/D. Only flag red when genuinely above their level
+    // (or elite 82+), so normal players in high-level lobbies don't falsely look dangerous.
     const best = lobby.players.map(player => ({ player, skill: skillScore(player) })).filter(entry => entry.skill)
       .sort((a, b) => b.skill.score - a.skill.score)[0];
-    if (best) facts.push({ key: "star", label: "Destaque", value: `${String(best.player.name || best.player.id).slice(0, 16)} ${decimal(best.player.stats.kd, 2)}`,
-      tone: best.skill.score >= 65 ? "bad" : "" });
+    if (best) {
+      const aboveLevel = best.skill.levelDelta == null ? best.skill.score >= 65 : best.skill.levelDelta >= 10;
+      facts.push({ key: "star", label: "Destaque", value: `${String(best.player.name || best.player.id).slice(0, 16)} ${decimal(best.skill.kd, 2)}`,
+        tone: best.skill.score >= 82 || (best.skill.score >= 65 && aboveLevel) ? "bad" : "" });
+    }
     if (lobby.history) {
       const losses = lobby.history.matches - lobby.history.wins;
       facts.push({ key: "history", label: "Já enfrentamos", value: `${lobby.history.wins}V ${losses}D`,
@@ -903,11 +973,13 @@
   const percentileOf = table => value => quantileRank(value, IMPACT_QUANTILES[table]) * 100;
   const SKILL_METRICS = [
     // [label, read, to 0–100, weight]
-    ["K/D", player => monthlyKd(player)?.kd, value => onScale(value, SKILL_SCALES.kd), 0.7],
-    ["ADR", player => [monthly(player, "adr"), player.card?.stats?.adr, player.rep?.stats?.adr].find(Number.isFinite), value => onScale(value, SKILL_SCALES.adr), 0.15],
+    ["K/D", player => monthlyKd(player)?.kd, value => onScale(value, SKILL_SCALES.kd), 0.65],
+    ["ADR", player => [monthly(player, "adr"), player.card?.stats?.adr, player.rep?.stats?.adr].find(Number.isFinite), value => onScale(value, SKILL_SCALES.adr), 0.14],
     ["First kills", perMatch("firstKills"), percentileOf("firstKills"), 0.05],
     ["Multi-kills", perMatch("multiKills"), percentileOf("multiKills"), 0.04],
     ["KAST", player => [monthly(player, "kast"), player.card?.stats?.kast, player.rep?.stats?.kast].find(Number.isFinite), value => onScale(value, SKILL_SCALES.kast), 0.03],
+    ["HLTV 2.0", player => player.rep?.stats?.hltv, value => onScale(value, SKILL_SCALES.kd), 0.03],
+    ["Firepower", player => player.card?.firepower, value => Math.max(0, Math.min(100, value)), 0.03],
     ["Leetify", player => player.leetify?.rating, percentileOf("leetify"), 0.03]
   ];
   // Tiers by score, i.e. roughly by monthly K/D: Fraco < 0.80, Abaixo da média 0.80–0.94, Médio 0.95–1.09,
@@ -916,15 +988,22 @@
   const SKILL_TIERS = [[88, "Elite"], [80, "Muito bom"], [62, "Bom"], [40, "Médio"], [20, "Abaixo da média"], [0, "Fraco"]];
   const ELITE_WITH_TOP = 80;
   const levelOf = player => Number.isInteger(player?.level) && player.level >= 1 ? Math.min(21, player.level) : null;
+  function expectedScoreForLevel(level) {
+    if (!level) return null;
+    const [kd, adr, kast] = LEVEL_NORMS[Math.min(21, Math.max(1, level)) - 1];
+    return Math.round((onScale(kd, SKILL_SCALES.kd) * 0.65 + onScale(adr, SKILL_SCALES.adr) * 0.14 + onScale(kast, SKILL_SCALES.kast) * 0.03) / 0.82);
+  }
   // Score memo: the same snapshot object is scored by many views (strip, panel, ranking, popup) on every repaint.
   const skillMemo = new WeakMap();
   function skillScore(player) {
     if (!player || typeof player !== "object") return null;
     const memo = skillMemo.get(player);
     if (memo && memo.kd === player.stats?.kd && memo.level === player.level && memo.matches === player.stats?.matches &&
-      memo.month === player.monthStats) return memo.result;
+      memo.month === player.monthStats && memo.card === player.card && memo.rep === player.rep &&
+      memo.leetify === player.leetify && memo.rating === player.rating) return memo.result;
     const result = computeSkill(player);
-    skillMemo.set(player, { kd: player.stats?.kd, level: player.level, matches: player.stats?.matches, month: player.monthStats, result });
+    skillMemo.set(player, { kd: player.stats?.kd, level: player.level, matches: player.stats?.matches, month: player.monthStats,
+      card: player.card, rep: player.rep, leetify: player.leetify, rating: player.rating, result });
     return result;
   }
   function computeSkill(player) {
@@ -942,8 +1021,11 @@
     const tier = top?.elite && score >= ELITE_WITH_TOP ? "Elite" : SKILL_TIERS.find(([min]) => score >= min)[1];
     const level = levelOf(player);
     const norm = level ? LEVEL_NORMS[level - 1] : null;
+    const expectedScore = expectedScoreForLevel(level);
+    const levelDelta = expectedScore !== null ? score - expectedScore : null;
     return { score, tier, kd: Math.round(base.kd * 100) / 100, kdMatches: base.matches, kdPeriod: base.period,
       basis: parts.map(part => part.label), matches: base.matches, lowSample: base.matches < 10, top, level,
+      expectedScore, levelDelta,
       expected: norm ? { kd: norm[0], adr: norm[1], kast: norm[2] } : null };
   }
   function extractPlayerId(html) {
@@ -975,5 +1057,5 @@
     }
     return [...players.values()];
   }
-  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, chanceCalibration, winChance, skillScore, impactZ, gcTop, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
+  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, vetoPlan, mapName, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, chanceCalibration, winChance, skillScore, impactZ, gcTop, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
 })(typeof module === "object" && module.exports ? module.exports : globalThis);

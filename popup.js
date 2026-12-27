@@ -1,4 +1,4 @@
-﻿(() => {
+(() => {
   "use strict";
   const $ = selector => document.querySelector(selector);
   const results = $("#results");
@@ -85,13 +85,14 @@
   // The win chance bar (GCAnalyzer.winChance): green from 55%, red up to 45%; the tick marks 50%.
   function chanceBar(chance) {
     const block = node("div", "chance-block");
-    const row = node("div", `chance ${chance.accountAlertExcluded ? "neutral" : chance.tone}`);
-    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D de dois meses" : ""}. ` +
+    const excluded = chance.accountAlertExcluded || chance.smurfOrTrapExcluded;
+    const row = node("div", `chance ${excluded ? "neutral" : chance.tone}`);
+    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}${chance.smurfOrTrapExcluded ? "Não considera o risco de smurf/armadilha. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withRating ? ", no rating GC" : ""}${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D ponderado" : ""}${chance.withMaps ? ", nos mapas" : ""}${chance.withPremade ? ", no premade" : ""}. ` +
       `${chance.calibrated ? "Pesos reajustados com as suas partidas verificadas. " : "Os pesos se reajustam sozinhos após 15 partidas verificadas. "}Confira os Acertos.`;
     const bar = node("span", "chance-bar");
     bar.append(node("i"));
     bar.firstChild.style.width = `${chance.value}%`;
-    row.append(node("small", "", chance.accountAlertExcluded ? "Só números" : "Vitória"), bar, node("b", "", `${chance.value}%`));
+    row.append(node("small", "", excluded ? "Só números" : "Vitória"), bar, node("b", "", `${chance.value}%`));
     const count = currentData?.chanceSamples || 0;
     block.append(row, node("small", "chance-note", `Estimativa experimental · ${count} partida${count === 1 ? "" : "s"} neste modelo`));
     return block;
@@ -402,6 +403,10 @@
         .filter(Boolean).join(" "));
       calibration.append(quality);
     }
+    const calCount = GCAnalyzer.chanceCalibration(results).count;
+    calibration.append(node("p", "hint", calCount >= 15
+      ? `Calibração automática v4 ativa (${calCount} partidas verificadas neste modelo).`
+      : `Calibração automática v4: ${calCount}/15 partidas verificadas para reajustar os pesos.`));
     const recent = node("ul", "acc-recent");
     for (const result of summary.recent) {
       const item = node("li");

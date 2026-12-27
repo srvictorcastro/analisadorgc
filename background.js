@@ -1,4 +1,4 @@
-﻿const GC_ORIGIN = "https://gamersclub.com.br";
+const GC_ORIGIN = "https://gamersclub.com.br";
 const watchCache = new Map();
 let watchCalls = [];
 const repCache = new Map();
@@ -66,7 +66,7 @@ const REP_FIELDS = {
   trade: ["tradekills", "tradekill", "tradekillpercent"], survival: ["survivalrate", "survival"],
   matches: ["matches", "matchcount", "totalmatches", "matchesanalyzed"]
 };
-const REP_PERCENT = new Set(["aimAccuracy", "headAccuracy", "wallbang", "smoke", "kast", "winrate", "opening", "clutch", "trade", "survival"]);
+const REP_PERCENT = new Set(["aimAccuracy", "headAccuracy", "kast", "winrate", "opening", "clutch", "trade", "survival"]);
 function repLeaves(result) {
   const leaves = new Map();
   const visit = (value, path, depth) => {
@@ -210,7 +210,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     dmServers().then(sendResponse).catch(() => sendResponse({ error: "Falha ao buscar os servidores." }));
     return true;
   }
-  if (!["GC_FETCH", "GC_HEALTH", "STEAM_CHECK", "STEAM_HEALTH", "CSWATCH_CHECK", "CSREP_CHECK", "LEETIFY_CHECK", "HISTORY_GET", "HISTORY_SAVE", "NOTIFY"].includes(message?.type)) return false;
+  if (!["GC_FETCH", "GC_HEALTH", "STEAM_CHECK", "STEAM_HEALTH", "CSWATCH_CHECK", "CSREP_CHECK", "LEETIFY_CHECK", "GC_MATCH", "HISTORY_GET", "HISTORY_SAVE", "NOTIFY"].includes(message?.type)) return false;
   if (!sender.tab?.url || !/^https:\/\/([\w-]+\.)*gamersclub\.(com\.br|gg)\//i.test(sender.tab.url)) {
     sendResponse({ error: "A consulta só funciona em uma aba da Gamers Club." });
     return false;
@@ -445,6 +445,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })().then(sendResponse);
     return true;
   }
+  // The user's current match. The GC's answer also carries the server's IP, password and a token: only the line-ups
+  // leave this worker.
+  if (message.type === "GC_MATCH") {
+    (async () => {
+      await gcSlot(LANES.api);
+      try {
+        const { body } = await gcFetch({ path: "/api/lobby/match", format: "json" }, LANES.api);
+        return gcMatch(body);
+      } finally { gcRelease(LANES.api); }
+    })().then(sendResponse).catch(error => sendResponse({ error: error.message || "Falha na conexão com a GC.", retryIn: error.retryIn }));
+    return true;
+  }
   if (!/^\/(?:player\/[\w%-]+|api\/box\/historyFilterDate\/\d+\/\d{4}-\d{2}|api\/box\/init\/\d+|api\/box\/history\/\d+\/maps|api\/player-card\/\d+|lobby\/partida\/\d+\/1)$/.test(message.path || "")) {
     sendResponse({ error: "Endereço de consulta inválido." });
     return false;
@@ -456,6 +468,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   })().then(sendResponse).catch(error => sendResponse({ error: error.message || "Falha na conexão com a GC.", retryIn: error.retryIn }));
   return true;
 });
+function gcMatch(body) {
+  const match = body?.data || body || {};
+  const players = team => (Array.isArray(team?.players) ? team.players : []).filter(player => /^\d{1,12}$/.test(String(player?.id ?? "")))
+    .map(player => ({ id: String(player.id), name: String(player.nick || "").trim().slice(0, 80) || null,
+      level: Number.isInteger(player.level) ? player.level : null }));
+  return { playerId: /^\d{1,12}$/.test(String(match.playerId ?? "")) ? String(match.playerId) : null,
+    teams: [players(match.teamA), players(match.teamB)] };
+}
 // One GC request, after it got a slot.
 async function gcFetch(message, lane) {
   await gcPace(lane);

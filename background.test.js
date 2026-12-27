@@ -21,7 +21,7 @@ function setup(key, games, days = 400, csrepKey = null, csrepResult = { trust_ra
       state.inFlight--;
     }
     if (String(url).includes("gamersclub")) {
-      return state.gcStatus === 429 ? { ok: false, status: 429, headers: { get: () => "30" } } : { ok: true, status: 200, json: async () => ({}), text: async () => "" };
+      return state.gcStatus === 429 ? { ok: false, status: 429, headers: { get: () => "30" } } : { ok: true, status: 200, json: async () => state.gcBody || {}, text: async () => "" };
     }
     if (String(url).includes("csrep.gg")) {
       assert.equal(options.headers["X-API-Key"], csrepKey);
@@ -296,4 +296,11 @@ test("DM servers: GC deathmatch servers from /api/servers, connecting to mask:po
   assert.equal(data.servers[0].ac, true);
   assert.deepEqual(data.sources.gc, { total: 3, open: 2, error: null });
   assert.match(app.requests[1], /\/api\/servers\?server-type=CS2/);
+});
+test("the current match is passed on without the server address, password or token", async () => {
+  const app = setup(null, null);
+  app.state.gcBody = { data: { playerId: 7, ip: "1.2.3.4:27015", password: "segredo", token: "abc",
+    teamA: { players: [{ id: 7, nick: " Ana ", level: 13, steam64: "76561190000000000" }] }, teamB: { players: [{ id: 8, nick: "Caio", level: 17 }, { nick: "sem id" }] } } };
+  const answer = await app.send({ type: "GC_MATCH" });
+  assert.deepEqual(JSON.parse(JSON.stringify(answer)), { playerId: "7", teams: [[{ id: "7", name: "Ana", level: 13 }], [{ id: "8", name: "Caio", level: 17 }]] });
 });

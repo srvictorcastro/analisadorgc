@@ -2,86 +2,55 @@
   "use strict";
   if (!/^\/match(?:\/|$)/i.test(location.pathname)) return;
 
-  const MAP = /^de_(?:dust2|nuke|mirage|inferno|vertigo|ancient|anubis|cache|overpass|train)$/i;
+  const GC = globalThis.GCAnalyzer;
   const HOST_ID = "gc-analyzer-veto";
   const STYLE = `:host{all:initial;color-scheme:dark}.box{box-sizing:border-box;width:min(370px,calc(100vw - 24px));max-height:65vh;overflow:auto;padding:15px;border:1px solid #46566d;border-top:3px solid #f5b942;border-radius:12px;background:linear-gradient(160deg,#182334,#0c1320);color:#edf3fb;box-shadow:0 16px 38px #000b;font:13px/1.45 system-ui,"Segoe UI",sans-serif}.head{display:flex;align-items:center;justify-content:space-between;gap:10px}.title{font-size:15px;font-weight:800;letter-spacing:.01em}.collapse,.mini{border:1px solid #52617a;border-radius:7px;background:#26344a;color:#f5f8ff;font:600 12px system-ui;cursor:pointer}.collapse{padding:5px 9px}.mini{padding:9px 13px;box-shadow:0 8px 24px #000a}.collapse:hover,.mini:hover,button:hover{background:#344561}.subtitle{margin:8px 0;color:#b5c2d3;font-size:12px}.recommend{margin:11px 0;padding:11px;border:1px solid #86672d;border-radius:8px;background:#332917}.pick{color:#ffe2a1;font-size:16px;font-weight:800}.reason{margin:5px 0 0;color:#f2e6cc;font-size:12px}.list-title{margin:12px 0 6px;color:#d7e1ef;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em}.row{padding:7px 9px;margin-top:5px;border:1px solid #2d3a4d;border-radius:7px;background:#162131;font-variant-numeric:tabular-nums}.row-main{display:flex;justify-content:space-between;gap:9px;font-weight:700}.row-meta{display:block;margin-top:2px;color:#b5c2d3;font-size:11px}.negative{color:#ffab8a}.positive{color:#8ee0b6}.hint{margin:10px 0 0;color:#aab8c9;font-size:11px}.sides{display:flex;gap:7px;margin-top:11px}.sides button{flex:1;padding:8px 5px;border:1px solid #52617a;border-radius:7px;background:#26344a;color:#e8edf5;font:600 11px system-ui;cursor:pointer}.sides button[aria-pressed=true]{border-color:#f5b942;background:#4a3820;color:#ffe2a1}`;
-  const LAYOUT_STYLE = `.box{width:min(300px,calc(100vw - 24px));max-height:min(70vh,640px);padding:12px 13px}.head{padding-bottom:10px;border-bottom:1px solid #344155}.title{font-size:15px}.subtitle{margin:10px 0 6px;line-height:1.35}.recommend{margin:10px 0;padding:10px 11px;border-left:4px solid #f5b942;background:linear-gradient(110deg,#43331c,#282519)}.pick{font-size:16px}.reason{line-height:1.4}.list-title{margin:14px 0 7px}.map-list{display:grid;grid-template-columns:1fr;gap:5px}.row{margin:0;padding:6px 9px}.row-main{font-size:12px}.row-meta{font-size:10px}.rate-track{display:grid;grid-template-columns:1fr 1fr;height:5px;margin-top:8px;gap:3px}.rate-track span{display:block;height:100%;border-radius:4px;background:#0c1420;overflow:hidden}.rate-track i{display:block;height:100%}.rate-track .ours{background:#a386ee}.rate-track .theirs{background:#ff9b5a}.sides{margin:11px 0 0}.sides button{padding:8px}.hint{line-height:1.4}@media(max-width:460px){.box{max-height:55vh}}`;
+  const LAYOUT_STYLE = `.box{width:min(300px,calc(100vw - 24px));max-height:min(70vh,640px);padding:12px 13px}.head{padding-bottom:10px;border-bottom:1px solid #344155}.title{font-size:15px}.subtitle{margin:10px 0 6px;line-height:1.35}.recommend{margin:10px 0;padding:10px 11px;border-left:4px solid #f5b942;background:linear-gradient(110deg,#43331c,#282519)}.pick{font-size:16px}.reason{line-height:1.4}.list-title{margin:14px 0 7px}.map-list{display:grid;grid-template-columns:1fr;gap:5px}.row{margin:0;padding:6px 9px}.row-main{font-size:12px}.row-meta{font-size:10px}.row.low{opacity:.62}.turn{font-weight:700}.turn.mine{color:#ffe2a1}.pick-tag{margin-left:6px;padding:1px 5px;border-radius:4px;background:#2b384c;color:#c7d3e3;font-size:9.5px;font-weight:700}.pick-tag.ours{background:#1f3d31;color:#8ee0b6}.pick-tag.theirs{background:#472d22;color:#ffb898}.sides{margin:11px 0 0}.sides button{padding:8px}.hint{line-height:1.4}@media(max-width:460px){.box{max-height:55vh}}`;
   let host;
-  let selectedSide = null;
+  let selectedSide = null; // only when the GC does not say which team the user is on
   let timer;
   let lastView = "";
   const HIDDEN_KEY = "gc-analyzer-veto-hidden";
   let hidden = false;
   try { hidden = localStorage.getItem(HIDDEN_KEY) === "1"; } catch { /* storage unavailable */ }
 
-  function ownNick() {
-    for (const script of document.scripts) {
-      const text = script.textContent || "";
-      const nick = text.match(/['"]plNick['"]\s*:\s*['"]([^'"]{1,80})['"]/);
-      if (nick) return nick[1];
-    }
-    return null;
-  }
-  function detectSide() {
-    const nick = ownNick();
-    if (!nick) return null;
-    const nodes = [...document.querySelectorAll("body *")].filter(node =>
-      node.id !== HOST_ID && !node.closest?.(`#${HOST_ID}, #gc-analyzer-match-players, #gc-analyzer-match-player-overlay`) &&
-      node.children.length === 0 && node.textContent?.trim() === nick);
-    for (const node of nodes) {
-      const rect = node.getBoundingClientRect();
-      if (!rect.width || !rect.height) continue;
-      if (rect.right < innerWidth * 0.25) return "left";
-      if (rect.left > innerWidth * 0.75) return "right";
-    }
-    return null;
-  }
-  // A map the GC greys out (class names like banned/vetoed/disabled/picked, or a faded or greyscale tile) is taken
-  // even without a VETADO/PICK label.
-  const TAKEN_CLASS = /(?:^|[\s_-])(?:ban(?:ned)?|vet(?:o|oed|ado|ada)|disabled|blocked|picked|removed)(?:$|[\s_-])/i;
-  function markedTaken(node) {
-    if (TAKEN_CLASS.test(typeof node.className === "string" ? node.className : "")) return true;
-    if (node.getAttribute?.("aria-disabled") === "true" || node.disabled === true) return true;
-    if (typeof getComputedStyle !== "function" || node.nodeType !== 1) return false;
-    const style = getComputedStyle(node);
-    return Number(style.opacity) < 0.5 || /grayscale\((?:0?\.[89]\d*|1(?:\.0+)?|[89]\d%|100%)\)/.test(style.filter || "");
-  }
+  // The GC's own map cards (seen live 2026-12-27): .WasdMapCard--bannable is open, --banned and --pre_vetoed are out,
+  // and the card reads "Vetar", "Vetado", "Pré-vetado" or "Escolhido". "PICK: nick" sits on the frame around the card
+  // and is only the map a team wants: it stays open and can still be vetoed.
+  const OUT_CLASS = /--(?:banned|pre_?vetoed|vetoed)\b/i;
+  const OUT_TEXT = /^(?:pr[eé][\s-]*)?vetad[oa]/iu;
+  const CHOSEN_CLASS = /--(?:picked|chosen|selected)\b/i;
+  const CHOSEN_TEXT = /^escolhid[oa]/i;
   // The map tiles found by the last scan, so the panel can be kept off them.
   let tiles = [];
   function mapCards() {
-    const cards = new Map();
     tiles = [];
-    for (const name of document.querySelectorAll("body *")) {
-      if (name.children.length || name.textContent?.length > 20 || !MAP.test(name.textContent?.trim() || "") || name.closest?.(`#${HOST_ID}, #gc-analyzer-match-player-overlay`)) continue;
-      let card = name.parentElement;
-      let found = null;
-      let foundTile = null;
-      for (let depth = 0; card && depth < 8; depth++, card = card.parentElement) {
-        const text = card.textContent || "";
-        const rates = [...text.matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s*%/g)].map(match => Number(match[1].replace(",", ".")));
-        const map = name.textContent.trim().toLowerCase();
-        const namedMaps = [...text.matchAll(/\bde_(?:dust2|nuke|mirage|inferno|vertigo|ancient|anubis|cache|overpass|train)\b/gi)]
-          .map(match => match[0].toLowerCase());
-        const taken = /(?:^|[^\p{L}])(?:pr[eé][\s-]*)?(?:vetad[oa]|banid[oa]|pick(?:ed)?|escolhid[oa])\b/iu.test(text) || markedTaken(card);
-        // The rate labels can sit inside the tile while PRE-VETADO/PICK is on its outer frame.
-        // Keep climbing until another map or its rates enter the wrapper.
-        if (namedMaps.some(namedMap => namedMap !== map)) break;
-        if (found && taken) found.taken = true;
-        if (rates.length > 2) break;
-        if (rates.length !== 2 || rates.some(rate => rate > 100)) continue;
-        found = { map, left: rates[0], right: rates[1], taken: taken || Boolean(found?.taken) };
-        foundTile = card;
-      }
-      if (found && !cards.has(found.map)) {
-        cards.set(found.map, found);
-        if (foundTile) tiles.push(foundTile);
-      }
+    const cards = new Map();
+    for (const title of document.querySelectorAll(".WasdMapCard__mapTitle")) {
+      const card = title.closest(".WasdMapCard");
+      const name = title.textContent?.trim().toLowerCase() || "";
+      if (!card || !/^[a-z]{2}_\w+$/.test(name) || cards.has(name)) continue;
+      const label = card.textContent.trim();
+      const classes = String(card.className);
+      const frame = card.parentElement?.textContent.trim() || "";
+      const pick = frame.match(/^PICK:\s*(.+?)\s*(?:Vetar|Vetad[oa]|Pr[eé][\s-]*vetad[oa]|Escolhid[oa]|[a-z]{2}_)/iu)?.[1] || null;
+      cards.set(name, { map: name, pick, chosen: CHOSEN_CLASS.test(classes) || CHOSEN_TEXT.test(label),
+        out: OUT_CLASS.test(classes) || OUT_TEXT.test(label) });
+      tiles.push(card);
     }
     return [...cards.values()];
   }
-  const pretty = map => map.replace(/^de_/, "").replace(/^./, letter => letter.toUpperCase());
-  const points = value => `${value >= 0 ? "+" : "−"}${Math.abs(value).toFixed(1).replace(".", ",")} p.p.`;
-  const percent = value => `${String(Math.round(value * 10) / 10).replace(".", ",")}%`;
+  // Whose turn it is: the "Vetando 00:25" countdown hangs on that team's column.
+  function turnSide() {
+    for (const node of document.querySelectorAll('[class*="CountdownTooltip__content"]')) {
+      if (!/^vetando/i.test(node.textContent?.trim() || "")) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.width) return rect.left + rect.width / 2 < innerWidth / 2 ? "left" : "right";
+    }
+    return null;
+  }
+  const points = value => `${value > 0 ? "+" : value < 0 ? "−" : "±"}${Math.abs(value)}`;
+  const record = entry => entry ? `${entry.winRate}% (${entry.matches})` : "nunca jogaram";
   // Where the panel goes: where the user dragged it (kept in localStorage), else the first corner that covers no
   // map tile (the panel used to sit bottom-left over the tiles, so maps couldn't be clicked).
   const POSITION_KEY = "gc-analyzer-veto-position";
@@ -153,16 +122,34 @@
     if (text != null) node.textContent = text;
     return node;
   }
+  function mapRow(entry, card) {
+    const row = item("div", `row${entry.lowSample ? " low" : ""}`);
+    const main = item("div", "row-main");
+    const name = item("span", "map-name", entry.map);
+    if (card?.pick) name.append(item("small", `pick-tag ${card.pickSide}`, card.pickSide === "ours" ? "pick nosso" : card.pickSide === "theirs" ? "pick deles" : "pick"));
+    main.append(name, item("span", entry.edge < 0 ? "negative" : entry.edge > 0 ? "positive" : "", points(entry.edge)));
+    row.append(main, item("span", "row-meta", `Nós ${record(entry.ours)} × eles ${record(entry.theirs)}`));
+    row.title = entry.lowSample ? "Menos de 5 partidas de um dos times neste mapa: diferença pouco confiável" : "";
+    return row;
+  }
   function render() {
     if (!document.body) return;
     const cards = mapCards();
     if (!cards.length) { host?.remove(); return; }
-    const side = selectedSide || detectSide();
-    const available = cards.filter(card => !card.taken).map(card => ({
-      map: card.map, ours: side === "left" ? card.left : card.right,
-      theirs: side === "left" ? card.right : card.left
-    }));
-    const view = JSON.stringify([hidden, side, cards]);
+    const data = globalThis.GCMatch?.view() || { left: [], right: [], ownSide: null, loaded: 0, total: 0, error: "Dados da partida indisponíveis" };
+    const side = data.ownSide || selectedSide;
+    const [ours, theirs] = side === "right" ? [data.right, data.left] : [data.left, data.right];
+    const turn = turnSide();
+    for (const card of cards) {
+      card.pickSide = !card.pick || !side ? "" : ours.some(player => player.name === card.pick) ? "ours"
+        : theirs.some(player => player.name === card.pick) ? "theirs" : "";
+    }
+    const chosen = cards.find(card => card.chosen) || null;
+    const open = chosen ? [chosen] : cards.filter(card => !card.out);
+    // A recommendation waits for (almost) everybody's history, so it doesn't jump around while it loads.
+    const ready = team => team.length > 0 && (team.filter(player => player.maps).length >= 4 || team.every(player => player.maps || player.failed));
+    const plan = side && ready(ours) && ready(theirs) ? GC.vetoPlan(ours, theirs, open.map(card => card.map)) : null;
+    const view = JSON.stringify([hidden, side, turn, cards, plan, data.loaded, data.total, data.error]);
     if (view === lastView && host?.isConnected) return;
     lastView = view;
     ensureHost();
@@ -187,43 +174,46 @@
     head.title = "Arraste para mover";
     draggable(head);
     box.append(head);
-    if (side && available.length) {
-      available.sort((a, b) => (a.ours - a.theirs) - (b.ours - b.theirs));
-      const worst = available[0];
-      const disadvantage = worst.theirs - worst.ours;
-      box.append(item("p", "subtitle", `Time ${side === "left" ? "roxo" : "laranja"} · mapas já vetados ou escolhidos saem da lista.`));
+    const cardOf = entry => cards.find(card => GC.mapName(card.map) === entry.map);
+    if (plan?.length && chosen) {
+      box.append(item("p", "subtitle", `Mapa escolhido: ${plan[0].map}`), mapRow(plan[0], null));
+    } else if (plan?.length) {
+      const worst = plan[0];
+      if (turn) box.append(item("p", `subtitle turn ${turn === side ? "mine" : ""}`, turn === side ? "Vez do seu time vetar" : "Vez do adversário vetar"));
       const recommendation = item("div", "recommend");
-      recommendation.append(item("div", "pick", `Prioridade de veto: ${pretty(worst.map)}`));
-      recommendation.append(item("p", "reason", disadvantage > 0
-        ? `Seu time ${percent(worst.ours)} × adversário ${percent(worst.theirs)}: desvantagem de ${points(disadvantage).slice(1)}`
-        : `Seu time ${percent(worst.ours)} × adversário ${percent(worst.theirs)}: a menor vantagem entre os mapas que sobraram.`));
-      box.append(recommendation, item("div", "list-title", "Mapas disponíveis · pior para melhor"));
+      recommendation.append(item("div", "pick", `Vetar: ${worst.map}`),
+        item("p", "reason", worst.edge < 0 ? `Nós ${record(worst.ours)} × eles ${record(worst.theirs)}`
+          : worst.lowSample ? "Pouco histórico neste mapa; os outros favorecem mais o seu time." : "Nenhum mapa favorece o adversário; este é o de menor vantagem."));
+      box.append(recommendation, item("div", "list-title", "Mapas abertos · pior para melhor"));
       const list = item("div", "map-list");
-      for (const card of available) {
-        const row = item("div", "row");
-        const gap = card.ours - card.theirs;
-        // One line per map, so the panel stays short and off the map tiles.
-        const main = item("div", "row-main");
-        main.append(item("span", "", pretty(card.map)), item("span", "row-meta", `${percent(card.ours)} × ${percent(card.theirs)}`),
-          item("span", gap < 0 ? "negative" : "positive", points(gap)));
-        row.title = `Nós ${percent(card.ours)} · adversário ${percent(card.theirs)}`;
-        row.append(main);
-        list.append(row);
-      }
+      for (const entry of plan) list.append(mapRow(entry, cardOf(entry)));
       box.append(list);
-      box.append(item("p", "hint", "Nós × adversário, taxas que a GC mostra (sem o nº de partidas). Mais negativo = vetar primeiro."));
+    } else if (!data.total) {
+      box.append(item("p", "hint", data.error ? `Aguardando os times da partida… (${data.error})` : "Buscando os times da partida…"));
+    } else if (!side) {
+      box.append(item("p", "hint", "Selecione a cor do seu time para comparar os mapas."));
     } else {
-      box.append(item("p", "hint", side ? "Nenhum mapa disponível para vetar agora." : "Selecione a cor do seu time para comparar os mapas."));
+      const waiting = [...ours, ...theirs].some(player => !player.maps && !player.failed);
+      box.append(item("p", "hint", waiting ? `Lendo o histórico de mapas (${data.loaded}/${data.total})…`
+        : open.length ? "Sem histórico de mapas suficiente para comparar." : "Todos os mapas já foram decididos."));
     }
-    const sides = item("div", "sides");
-    for (const [value, label] of [["left", "Meu time: roxo"], ["right", "Meu time: laranja"]]) {
-      const button = item("button", "", label);
-      button.type = "button";
-      button.setAttribute("aria-pressed", String(side === value));
-      button.addEventListener("click", () => { selectedSide = value; lastView = ""; render(); });
-      sides.append(button);
+    if (plan?.length) {
+      const hint = item("p", "hint", `Vitórias (partidas) no histórico da GC · ${data.loaded}/${data.total} jogadores`);
+      hint.title = "Soma das últimas partidas de cada jogador (até 100). A diferença em pontos usa taxas suavizadas, para poucas partidas pesarem menos. " +
+        "Os percentuais sobre os mapas são do GC Booster, que conta 0% para quem nunca jogou o mapa.";
+      box.append(hint);
     }
-    box.append(sides);
+    if (!data.ownSide && data.total) {
+      const sides = item("div", "sides");
+      for (const [value, label] of [["left", "Meu time: roxo"], ["right", "Meu time: laranja"]]) {
+        const button = item("button", "", label);
+        button.type = "button";
+        button.setAttribute("aria-pressed", String(side === value));
+        button.addEventListener("click", () => { selectedSide = value; lastView = ""; render(); });
+        sides.append(button);
+      }
+      box.append(sides);
+    }
     host.shadowRoot.replaceChildren(item("style", "", STYLE + LAYOUT_STYLE), box);
     place();
   }
@@ -235,5 +225,6 @@
     schedule();
   }).observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true,
     attributeFilter: ["class", "style", "disabled", "aria-disabled"] });
+  globalThis.GCMatch?.onChange(schedule);
   render();
 })();
