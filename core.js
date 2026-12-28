@@ -637,6 +637,8 @@
     if ((lobby.effectiveLevelDifference ?? level) >= LEVEL_WINDOW) return { tone: "warn", label: "Arriscada", reasons: ["Nível bem acima", ...deltas] };
     if (kd >= KD_MARGIN) return { tone: "warn", label: "Arriscada", reasons: ["K/D maior", ...deltas] };
     if (lobby.strengthDifference >= STRONGER_BY) return { tone: "warn", label: "Arriscada", reasons: ["Jogam melhor que o nível", ...deltas] };
+    // A whole level above and no K/D to make up for it (four level 20s against an 18 team): not an even room.
+    if (level >= 1 && kd > 0) return { tone: "warn", label: "Arriscada", reasons: ["Nível e K/D acima", ...deltas] };
     if (kd > 0) return { tone: "warn", label: "Equilibrada", reasons: ["K/D quase igual", ...deltas] };
     const pending = lobby.players.filter(player => accountState(player) === "pending");
     const noKey = pending.length > 0 && pending.every(player => player.steam?.noKey);

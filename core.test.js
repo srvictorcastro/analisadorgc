@@ -134,6 +134,9 @@ test("card verdict says whether to challenge a room and why", () => {
   assert.deepEqual([even.tone, even.label, even.reasons[0]], ["warn", "Equilibrada", "K/D quase igual"]);
   assert.equal(gc.challengeVerdict(room({ levelDifference: 0.2, kdDifference: 0.1 }), own).label, "Evitar");
   assert.equal(gc.challengeVerdict(room({ levelDifference: 0.2, kdDifference: 0, strengthDifference: 10 }), own).label, "Evitar");
+  // A level above with a small K/D edge is not even: both figures favour them.
+  const above = gc.challengeVerdict(room({ levelDifference: 1.4, kdDifference: 0.06 }), own);
+  assert.deepEqual([above.tone, above.label, above.reasons[0]], ["warn", "Arriscada", "Nível e K/D acima"]);
   // Far below: wins pay little and losses cost a lot.
   const low = gc.challengeVerdict(room({ levelDifference: -3 }), own);
   assert.deepEqual([low.tone, low.label, low.reasons[0]], ["warn", "Muito abaixo", "Ganha pouco ponto e perde muito"]);
