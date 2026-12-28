@@ -106,7 +106,7 @@ function setup(playerCount, auto = false, selfHref = null, prefs = {}, defer = f
           } });
           return;
         }
-        if (message.path.startsWith("/api/player-card/")) { callback({ body: { verified: true, isPrime: false, level: 17 } }); return; }
+        if (message.path.startsWith("/api/player-card/")) { callback({ body: page.card || { verified: true, isPrime: false, level: 17 } }); return; }
         if (message.path.endsWith("/maps")) {
           callback({ body: [
             ...Array(6).fill({ map: "de_mirage", win: true }), { map: "de_mirage", win: false },
@@ -518,4 +518,57 @@ test("Nossa lobby: nothing opens or notifies with the option off", async () => {
   for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.notices.length, 0);
   assert.equal(app.getPanel().shadowRoot.children[2]?.className ?? "box team folded", "box team folded");
+});
+
+test("Prime: drawn beside the GC's own check mark, and under the K/D when the GC badge isn't found", async () => {
+  const paint = async gcBadge => {
+    const app = setup(5, true, "/jogador/999", {}, false, { newSlots: true, card: { verified: true, isPrime: true, level: 17 } });
+    const avatar = { clientWidth: 36, clientHeight: 36, children: [], append(node) { node.parentElement = avatar; this.children.push(node); } };
+    const slot = app.players[0];
+    const find = slot.querySelector.bind(slot);
+    slot.contains = node => node === avatar;
+    slot.querySelector = selector => selector === "[data-gc-prime]" ? avatar.children[0] || null
+      : selector.includes("VerifiedBadge") ? gcBadge && { className: "VerifiedBadge", offsetParent: avatar, offsetWidth: 14, offsetHeight: 14, offsetLeft: 27, offsetTop: 27 } : find(selector);
+    for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve));
+    app.flushTimers();
+    const kd = slot.children.find(child => child.dataset?.gcPlayerKd != null);
+    return { avatar, tags: kd.shadowRoot.children[1].children.find(child => child.className === "tags")?.children.map(tag => tag.textContent) };
+  };
+  const beside = await paint(true);
+  assert.equal(beside.avatar.children.length, 1);
+  assert.match(beside.avatar.children[0].style.cssText, /left:-5px;bottom:-5px/);
+  assert.equal(beside.tags, undefined);
+  const under = await paint(null);
+  assert.equal(under.avatar.children.length, 0);
+  assert.deepEqual([...under.tags], ["P", "✓"]);
+});
+
+test("the panel says whom the rooms are compared with, since the verdict depends on it", async () => {
+  const app = setup(5, true, "/jogador/999");
+  for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
+  app.flushTimers();
+  for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
+  app.flushTimers();
+  const box = app.getPanel().shadowRoot.children[1];
+  const line = box.children.find(child => child.className === "ours ref");
+  assert.equal(line?.children[1].textContent, "só você, fora de sala · Nv 17 · K/D 0,25");
+});
+
+test("the same lobby is the reference for each of its members", async () => {
+  // A profile link in some header (room owner, featured pro) is not the user: PLAYERID is.
+  const listed = setup(5, false, "/jogador/999", {}, false, { playerId: 102 });
+  assert.equal((await listed.send({ type: "DISCOVER" })).lobbies.find(lobby => lobby.mine)?.roomId, "card:roomCardWrapper-77");
+  // From the room panel, only the member rows count; the user is added when their own row has no link.
+  const rosters = [];
+  for (const me of [201, 202, 203]) {
+    const app = setup(5, false, null, {}, false, { playerId: me });
+    const node = id => ({ getAttribute: name => name === "href" ? `/jogador/${id}` : null, textContent: `p${id}`, closest: () => null, querySelector: () => null });
+    const rows = [201, 202, 203, 204, 205].filter(id => id !== me).map(node);
+    const panel = { id: "", querySelector: () => null, querySelectorAll: () => [...rows, node(me * 10), node(me * 10 + 1)] };
+    const all = app.document.querySelectorAll;
+    app.document.querySelectorAll = selector => selector === ".LobbyPlayerHorizontal" ? rows : selector.includes("#lobbyContent") ? [panel] : all(selector);
+    const mine = (await app.send({ type: "DISCOVER" })).lobbies.find(lobby => lobby.mine);
+    rosters.push(mine.players.map(player => player.id).sort().join());
+  }
+  assert.deepEqual(rosters, Array(3).fill("201,202,203,204,205"));
 });

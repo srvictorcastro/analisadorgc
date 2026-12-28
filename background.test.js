@@ -304,3 +304,33 @@ test("the current match is passed on without the server address, password or tok
   const answer = await app.send({ type: "GC_MATCH" });
   assert.deepEqual(JSON.parse(JSON.stringify(answer)), { playerId: "7", teams: [[{ id: "7", name: "Ana", level: 13 }], [{ id: "8", name: "Caio", level: 17 }]] });
 });
+
+test("without a Steam key the public profile gives the same facts, with no cookies sent", async () => {
+  // Shapes copied from the live public pages (values made up).
+  const xml = (extra, visibility = 3) => `<?xml version="1.0"?><profile><visibilityState>${visibility}</visibilityState><vacBanned>0</vacBanned>${extra}</profile>`;
+  const cs2 = hours => `<mostPlayedGames><mostPlayedGame><gameLink><![CDATA[https://steamcommunity.com/app/730]]></gameLink><hoursOnRecord><![CDATA[${hours}]]></hoursOnRecord></mostPlayedGame></mostPlayedGames>`;
+  const page = ban => `<div class="no_header profile_page">${ban ? `<div class="profile_ban_status"><div class="profile_ban">${ban}<span class="profile_ban_info">| Info</span></div></div>` : ""}</div>`;
+  const options = [];
+  const check = async (body, html, status = 200) => {
+    let listener;
+    const chrome = { runtime: { onMessage: { addListener(fn) { listener = fn; } } }, storage: { local: { async get() { return {}; }, async set() {}, async remove() {} } } };
+    const context = { chrome, URL, AbortController, AbortSignal, setTimeout, clearTimeout, fetch: async (url, init) => {
+      options.push(init); return { ok: status === 200, status, text: async () => String(url).includes("xml=1") ? body : html }; } };
+    vm.runInNewContext(fs.readFileSync("background.js", "utf8"), context);
+    return new Promise(resolve => listener({ type: "STEAM_CHECK", steamId: "76561197960287930" }, { tab: { url: "https://gamersclub.com.br/lobby" } }, resolve));
+  };
+  const good = await check(xml(`<memberSince>February 10, 2017</memberSince>${cs2("4,105")}`), page());
+  assert.deepEqual([good.v, good.hours, good.hoursOk, good.ageOk, good.vacBanned, good.gameBans], [2, 4105, true, true, false, 0]);
+  const banned = await check(xml(`<memberSince>February 10, 2017</memberSince>${cs2("4,105")}`), page("1 game ban on record"));
+  assert.deepEqual([banned.hoursOk, banned.gameBans], [true, 1]);
+  // Low hours already rule the account out: one request, not two.
+  const before = options.length;
+  assert.equal((await check(xml(`<memberSince>February 10, 2017</memberSince>${cs2("745")}`), page())).hoursOk, false);
+  assert.equal(options.length, before + 1);
+  const hidden = await check(xml("", 1), page());
+  assert.deepEqual([hidden.privateProfile, hidden.hoursHidden, hidden.hoursOk, hidden.ageOk], [true, true, null, null]);
+  assert.ok(options.every(init => init.credentials === "omit"));
+  // Blocked, or a page that isn't a profile: not checked, never "clean".
+  assert.equal((await check("", "", 429)).noKey, true);
+  assert.equal((await check(xml(cs2("4,105")), "<html>error</html>")).noKey, true);
+});

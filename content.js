@@ -62,7 +62,7 @@
       element.getAttribute("title"), element.getAttribute("aria-label"), link?.getAttribute("title"),
       link?.getAttribute("aria-label"), element.textContent]
       .map(value => value?.trim()).find(value => value && !/^\d{1,3}$/.test(value)) || id;
-    const playerBox = element.closest(".LobbyPlayerVertical, .sala-lineup-player");
+    const playerBox = element.closest(".LobbyPlayerVertical, .LobbyPlayerHorizontal, .sala-lineup-player");
     const badge = playerBox?.querySelector(".badge-level-value, .new-badge-level, [data-level], .LevelBadge__subscriber, .LevelBadge__simple");
     const levelText = badge?.getAttribute("data-level") || badge?.className?.match(/LevelBadge__(?:subscriber|simple)--(\d+)/)?.[1] || badge?.textContent;
     const level = Number(levelText);
@@ -86,16 +86,36 @@
     return null;
   }
   function selfId() {
-    for (const link of document.querySelectorAll(selfLinkSelector)) {
-      if (link.closest(roomSelector)) continue;
-      const id = playerFrom(link)?.id;
-      if (id) return id.toLowerCase();
-    }
-    // The current lobby page exposes PLAYERID in its initial HTML, while its new header may have no profile link.
+    // The lobby page says who is logged in (PLAYERID) in its initial HTML. It comes first: a profile link in some
+    // "…Header" can be the room owner's or a featured pro's, and each member of a lobby would get another answer.
     // Read only that numeric marker; never copy the surrounding script or its session data into extension storage.
     for (const script of document.scripts || []) {
       const id = script.textContent?.match(/(?:^|[,;\s])PLAYERID\s*=\s*['"]?(\d+)['"]?/i)?.[1];
-      if (id) return id;
+      if (id && id !== "0") return id;
+    }
+    for (const link of document.querySelectorAll(selfLinkSelector)) {
+      if (link.closest(roomSelector) || link.closest('[class*="MyRoom"]')) continue;
+      const id = playerFrom(link)?.id;
+      if (id) return id.toLowerCase();
+    }
+    return null;
+  }
+  // Who is in the user's room, read from the GC's room panel: only its member rows (LobbyPlayerHorizontal, the ones
+  // GC Booster's auto-kick goes through), never every avatar in the panel. Friends to invite and the like differ for
+  // each member, and the five people of one lobby must all be compared as the same team.
+  const memberSelectors = [".LobbyPlayerHorizontal", '.MyRoomPlayers .player, #integrantesLobbyShort .player, #integrantesLobby .player'];
+  function roomMembers(me) {
+    for (const selector of memberSelectors) {
+      const members = new Map();
+      for (const row of document.querySelectorAll(selector)) {
+        if (row.closest(roomSelector) || row.closest("#gc-analyzer-panel, .PlayerPlaceholder")) continue;
+        const player = playerFrom(row);
+        if (player) members.set(player.id.toLowerCase(), player);
+      }
+      if (!members.size || members.size > 5) continue;
+      // The user's own row may come without a profile link.
+      if (me && !members.has(me) && members.size < 5) members.set(me, { id: me, name: "Você", level: null });
+      return [...members.values()];
     }
     return null;
   }
@@ -151,21 +171,32 @@
       candidate.container.dataset.gcAnalyzerKey ||= String(++roomKey);
       found.set(url, { key: candidate.container.dataset.gcAnalyzerKey, roomId: `url:${url}`, mine: false, url, title: title.slice(0, 100), players: candidate.players });
     }
-    const ownNode = [...document.querySelectorAll(ownSelector)].find(node => {
-      const count = playersIn(node).length;
-      return count >= 1 && count <= 10;
-    });
-    if (ownNode && ![...found.values()].some(lobby => lobby.mine)) {
-      const ownPlayers = playersIn(ownNode);
-      const ids = ownPlayers.map(player => player.id.toLowerCase());
-      const existing = [...found.values()].find(lobby => ids.every(id => lobby.players.some(player => player.id.toLowerCase() === id)));
-      if (existing) existing.mine = true;
-      else found.set("own", { key: null, roomId: `own:${ownNode.id || "current"}`, mine: true, url: null,
-        title: ownNode.querySelector("h1,h2,h3,h4")?.textContent.trim() || "Minha lobby", players: ownPlayers });
+    if (![...found.values()].some(lobby => lobby.mine)) {
+      const members = roomMembers(me);
+      // Without member rows, a room container counts only when it holds a team (up to five, the user among them).
+      const ownNode = members ? document.querySelector(ownSelector) : [...document.querySelectorAll(ownSelector)].find(node => {
+        const players = playersIn(node);
+        return players.length >= 1 && players.length <= 5 && (!me || players.some(player => player.id.toLowerCase() === me));
+      });
+      const ownPlayers = members || (ownNode ? playersIn(ownNode) : []);
+      if (ownPlayers.length) {
+        const ids = ownPlayers.map(player => player.id.toLowerCase());
+        // A player is in one room only, so the listed room with most of them is the user's, even a moment out of date.
+        const existing = [...found.values()].find(lobby => lobby.players.filter(player => ids.includes(player.id.toLowerCase())).length * 2 > ids.length);
+        if (existing) { existing.mine = true; existing.players = ownPlayers.map(player => {
+          const listed = existing.players.find(other => other.id.toLowerCase() === player.id.toLowerCase());
+          return listed ? { ...player, name: listed.name, level: player.level ?? listed.level } : player;
+        }); }
+        else found.set("own", { key: null, roomId: `own:${ownNode?.id || "current"}`, mine: true, url: null,
+          title: ownNode?.querySelector("h1,h2,h3,h4")?.textContent.trim() || "Minha lobby", players: ownPlayers });
+      }
     }
     if (lobbyPath.test(location.pathname) && !found.size) {
-      const current = playersIn(document.querySelector("#lobbyContent, .MyRoom") || document);
-      if (current.length && current.length <= 10) {
+      // Only a real room container: before the list loads, the players anywhere on the page (header, banner, friends)
+      // are not a team, and they were being saved as "my lobby".
+      const container = document.querySelector("#lobbyContent, .MyRoom");
+      const current = container ? playersIn(container) : [];
+      if (current.length && current.length <= 5) {
         found.set(location.href, { key: null, roomId: `url:${location.href}`, mine: true, url: location.href, title: document.querySelector("h1,h2")?.textContent.trim() || document.title || "Lobby atual", players: current });
       }
     }
@@ -347,7 +378,7 @@
     let changed = false;
     if (rep.value && !rep.value.unavailable) { result.rep = rep.value; changed = true; }
     // Only a complete Steam answer replaces the saved one.
-    if (steam.value?.v === 2 || steam.value?.noKey) { result.steam = steam.value; changed ||= steam.value.v === 2; }
+    if (steam.value?.v === 2 || (steam.value?.noKey && saved.steam?.v !== 2)) { result.steam = steam.value; changed ||= steam.value.v === 2; }
     // A new score or new parts are saved too (only the format change used to be).
     if (watch.value && !watch.value.unavailable) {
       changed ||= saved.watch?.v !== 2 || saved.watch?.score !== watch.value.score || saved.watch?.stale !== watch.value.stale ||
@@ -463,7 +494,10 @@
   // A newly created room of yours becomes the reference automatically; a later manual choice still wins.
   function trackOwnRoom(rooms) {
     const own = rooms.find(room => room.mine && room.roomId !== "manual:mine" && room.roomId !== SELF_ROOM);
-    if (!own || own.roomId === detectedOwnId) return;
+    // Out of the room: the next one is a new reference, even though the room panel always has the same id. An old
+    // choice (another room, the typed team) stayed as the reference inside it.
+    if (!own) { detectedOwnId = null; return; }
+    if (own.roomId === detectedOwnId) return;
     detectedOwnId = own.roomId;
     chosenRoomId = own.roomId;
     chrome.storage?.local?.set?.({ ownLobbyId: chosenRoomId });
@@ -789,6 +823,17 @@
   function rankedFor(data) {
     return GC.rankLobbies(data?.lobbies, data?.own, data?.chanceModel);
   }
+  // Whom the rooms are compared with. The verdict depends on it: the same room is good for a level 18 and "Evitar"
+  // for a level 15, so two people with the extension only agree when this line is the same for both.
+  function referenceText(own) {
+    if (!own?.players?.length) return null;
+    const { averageLevel, kd } = own.summary || {};
+    const who = own.roomId === SELF_ROOM ? "só você, fora de sala" : own.roomId === "manual:mine" ? "equipe informada"
+      : `sua lobby (${own.players.length}/5)`;
+    const digits = own.players.length > 1 ? 1 : 0;
+    return [who, Number.isFinite(averageLevel) && `Nv ${averageLevel.toFixed(digits).replace(".", ",")}`,
+      Number.isFinite(kd) && `K/D ${kd.toFixed(2).replace(".", ",")}`].filter(Boolean).join(" · ");
+  }
   // The user's team's best maps, for the panel and the popup.
   function ownMapsText(own) {
     const ranked = own?.maps?.ranked.filter(entry => entry.matches >= 5).slice(0, 3) || [];
@@ -829,6 +874,41 @@
   }
   // The new GC card uses a vertical flex column: avatar, level, medal. Put each player's two-month K/D
   // immediately after the level badge, using the same data as the popup and the team comparison.
+  const TAG_CSS = `.tags{display:flex;flex:none;gap:3px}.tags i{display:grid;place-items:center;width:14px;height:14px;border-radius:50%;color:#fff;font:700 9px/1 system-ui,"Segoe UI",sans-serif}.tags .prime{background:#2f9e4f}.tags .verified{background:#1d8fe0}`;
+  function accountTags(card) {
+    const tags = el("span", "tags");
+    for (const [key, text, title] of [["prime", "P", "Prime"], ["verified", "✓", "Verificado"]]) {
+      if (!card?.[key]) continue;
+      const tag = el("i", key, text);
+      tag.title = title;
+      tags.append(tag);
+    }
+    return tags;
+  }
+  // The GC draws one badge per avatar (bottom right): a player who is Verified AND Prime only gets the check mark.
+  // So Prime gets its own "P" on the other side, mirroring the GC badge's spot, whatever the card size. Returns what
+  // the avatar doesn't show, for the line under the K/D (GC badge not found, or markup changed).
+  function paintAccountBadges(slot, card) {
+    const own = slot.querySelector("[data-gc-prime]");
+    const gcBadge = slot.querySelector('[class*="VerifiedBadge"], [class*="PrimeBadge"]');
+    const showsVerified = Boolean(gcBadge && String(gcBadge.className).includes("VerifiedBadge"));
+    const missing = card?.verified && !showsVerified ? ["verified"] : [];
+    if (!card?.prime) { own?.remove(); return missing; }
+    const box = gcBadge?.offsetParent;
+    if (own && own.parentElement === box) return missing;
+    own?.remove();
+    if (!box || box === slot || !slot.contains(box) || !gcBadge.offsetWidth) return ["prime", ...missing];
+    const size = Math.max(12, gcBadge.offsetWidth);
+    const host = document.createElement("span");
+    host.dataset.gcPrime = "";
+    host.title = "Prime";
+    host.style.cssText = `position:absolute;z-index:2;width:${size}px;height:${size}px;pointer-events:none;` +
+      `left:${box.clientWidth - gcBadge.offsetLeft - gcBadge.offsetWidth}px;bottom:${box.clientHeight - gcBadge.offsetTop - gcBadge.offsetHeight}px`;
+    host.attachShadow({ mode: "open" });
+    host.shadowRoot.replaceChildren(el("style", "", `b{display:grid;place-items:center;width:100%;height:100%;border-radius:50%;background:#2f9e4f;color:#fff;font:700 ${Math.round(size * .62)}px/1 system-ui,"Segoe UI",sans-serif}`), el("b", "", "P"));
+    box.append(host);
+    return missing;
+  }
   function paintPlayerKds(cards) {
     for (const card of cards) {
       for (const slot of card.querySelectorAll("a.LobbyPlayerVertical[href]")) {
@@ -846,8 +926,10 @@
         const hue = kd === null ? null : Math.round(Math.max(0, Math.min(120, 60 - ((kd - expectedKd) / 0.35) * 60)));
         const color = hue === null ? "#9aa7b5" : `hsl(${hue} 80% 68%)`;
         const mark = player ? GC.accountMark(player) : null;
+        const badges = paintAccountBadges(slot, player?.card);
         let host = slot.querySelector("[data-gc-player-kd]");
-        if (host?.dataset.gcPlayerKd === value && host.dataset.gcPlayerHue === String(hue) && host.dataset.gcPlayerMark === (mark?.title ?? "")) continue;
+        if (host?.dataset.gcPlayerKd === value && host.dataset.gcPlayerHue === String(hue) && host.dataset.gcPlayerMark === (mark?.title ?? "") &&
+          host.dataset.gcPlayerBadges === badges.join()) continue;
         if (!host) {
           host = document.createElement("span");
           host.dataset.gcPlayerKd = "";
@@ -859,15 +941,17 @@
         host.dataset.gcPlayerKd = value;
         host.dataset.gcPlayerHue = String(hue);
         host.dataset.gcPlayerMark = mark?.title ?? "";
+        host.dataset.gcPlayerBadges = badges.join();
         host.title = skill
           ? `K/D (${skill.kdPeriod}, ${skill.kdMatches} partidas): ${value} · típico do Nv ${skill.level ?? "?"}: ${expectedKd.toFixed(2)}`
           : `K/D médio dos dois últimos meses: ${value}${stats?.matches ? ` (${stats.matches} partidas)` : ""}`;
         const badge = el("span", "badge");
         badge.append(el("small", "", "K/D"), el("b", "", value));
+        if (badges.length) badge.append(accountTags({ prime: badges.includes("prime"), verified: badges.includes("verified") }));
         // Whose account the verdict warns about: new Steam account, few hours, ban or community flag.
         if (mark) badge.append(el("span", `mark ${mark.tone}`, mark.text));
         if (mark) host.title += ` · ${mark.title}`;
-        host.shadowRoot.replaceChildren(el("style", "", `:host{all:initial;display:block;text-align:center;pointer-events:none}.badge{display:block;margin:3px 0 1px}small{display:none}b{color:${color};font:700 13px/1.2 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.mark{display:block;width:fit-content;margin:3px auto 0;padding:1px 5px;border-radius:99px;background:#fbbf24;color:#1c1500;font:700 10px/1.3 system-ui,"Segoe UI",sans-serif;white-space:nowrap}.mark.bad{background:#ff7a6b;color:#250805}`), badge);
+        host.shadowRoot.replaceChildren(el("style", "", `:host{all:initial;display:block;text-align:center;pointer-events:none}.badge{display:block;margin:3px 0 1px}small{display:none}b{color:${color};font:700 13px/1.2 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}${TAG_CSS}.tags{justify-content:center;margin-top:3px}.mark{display:block;width:fit-content;margin:3px auto 0;padding:1px 5px;border-radius:99px;background:#fbbf24;color:#1c1500;font:700 10px/1.3 system-ui,"Segoe UI",sans-serif;white-space:nowrap}.mark.bad{background:#ff7a6b;color:#250805}`), badge);
       }
     }
   }
@@ -880,6 +964,8 @@
     '.LobbyPlayerVertical:has([data-gc-player-kd]:not([data-gc-player-kd="—"])) .gc-kdr-badge { display: none !important; }',
     // Its "0.00" (no matches this month) says nothing and covered the verdict too.
     '.LobbyPlayerVertical:has([data-gc-player-kd]) .gc-kdr-badge[data-kdr="0.00"] { display: none !important; }',
+    // Prime alone: ours says the same as the GC's dark shield, and "P" is always in the same corner.
+    '[class*="PrimeBadge"]:has(~ [data-gc-prime]) { visibility: hidden !important; }',
     "[data-gc-focus] { outline: 3px solid #51d88a !important; outline-offset: -2px !important; }",
     "[data-gc-hidden] { display: none !important; }"
   ].join("\n");
@@ -948,6 +1034,7 @@
     .ours { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; border-top: 1px solid #1f2633; }
     .ours b { flex: none; color: #9aa7b5; font-weight: 500; }
     .ours span { min-width: 0; color: #eef2f6; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ours.ref span { white-space: normal; }
     .list { max-height: 45vh; overflow: auto; border-top: 1px solid #1f2633; scrollbar-width: thin; }
     .item { display: grid; gap: 4px; width: 100%; text-align: left; background: none; border: 0; padding: 10px 12px; cursor: pointer; }
     .item:hover { background: #161d26; }
@@ -966,6 +1053,7 @@
     .team .sum.alert { color: #ff7a6b; font-weight: 700; }
     .mate { display: grid; gap: 4px; padding: 9px 12px 10px; border-top: 1px solid #232c38; border-left: 3px solid transparent; }
     .mate.good { border-left-color: #4ade80; } .mate.warn { border-left-color: #fbbf24; } .mate.bad { border-left-color: #ff7a6b; }
+    .mate .name { align-items: center; } ${TAG_CSS}
     .mate .name b { color: #9aa7b5; font-size: 11px; font-weight: 600; }
     .line { display: grid; grid-template-columns: 54px 1fr; gap: 8px; color: #dbe3ec; }
     .line small { color: #9aa7b5; font-size: 11px; line-height: 16px; }
@@ -1144,6 +1232,8 @@
       const item = el("div", `mate ${report.tone}`);
       const name = el("div", "name");
       name.append(el("span", "", player.name));
+      const card = known.get(id)?.card;
+      if (card?.prime || card?.verified) name.append(accountTags(card));
       if (arrivals.has(id)) name.append(el("b", "", "entrou agora"));
       item.append(name);
       for (const [label, line] of [["Jogo", report.game], ["Conta", report.account], ["Com você", report.past]]) {
@@ -1193,7 +1283,14 @@
     if (panelOpen) {
       const players = [latest?.own, ...(latest?.lobbies || [])].flatMap(lobby => lobby?.players || []);
       if (players.some(player => player.steam?.noKey)) {
-        box.append(el("p", "note", "Sem chave Steam: horas, idade da conta e bans não são checados. Configure no ícone do plugin."));
+        box.append(el("p", "note", "Algumas contas ainda sem checagem na Steam; o plugin tenta de novo sozinho. Com a sua chave Steam (ícone do plugin) é mais rápido."));
+      }
+      const reference = referenceText(latest?.own);
+      if (reference) {
+        const against = el("div", "ours ref");
+        against.title = "O veredito é relativo: a mesma sala pode ser boa para um time e ruim para outro";
+        against.append(el("b", "", "Comparando com"), el("span", "", reference));
+        box.append(against);
       }
       const ownMaps = ownMapsText(latest?.own);
       if (ownMaps) {
@@ -1290,9 +1387,14 @@
     // known, so rooms that keep changing on the page can't hold them back.
     Promise.all(ownJobs).then(players => loadRosters(players)).then(found => { if (found) publish(currentView()); }).catch(() => {});
   }
+  // Waits for the page to settle, but never over 1.2 s: with GC Booster on, the lobby page changes some ten times a
+  // second (seen live), and waiting for quiet left full rooms without a verdict and joins unnoticed.
+  let refreshAsked = 0;
   function scheduleRefresh() {
+    const now = Date.now();
+    refreshAsked ||= now;
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => refresh(), 400);
+    refreshTimer = setTimeout(() => { refreshAsked = 0; refresh(); }, Math.max(0, Math.min(400, refreshAsked + 1200 - now)));
   }
   function focusLobby(lobby) {
     const card = cardFor(lobby);
@@ -1537,9 +1639,11 @@
     const ours = node => {
       const element = node?.nodeType === 1 ? node : node?.parentElement;
       return Boolean(element && (element === tipHost || element === panelHost || tipHost?.contains(element) || panelHost?.contains(element) ||
-        element.closest?.("[data-gc-verdict],[data-gc-player-kd],#gc-analyzer-style")));
+        element.closest?.("[data-gc-verdict],[data-gc-player-kd],[data-gc-prime],#gc-analyzer-style")));
     };
-    const ownNode = node => node?.nodeType === 1 && (node.matches?.("[data-gc-verdict],[data-gc-player-kd],#gc-analyzer-style") || node === tipHost || node === panelHost);
+    // GC Booster takes its K/D badges out and puts them back all the time; they say nothing about the rooms.
+    const boosterNode = node => node?.nodeType === 1 && /(?:^|\s)gc-kdr-(?:room-|team-)?badge(?:\s|$)/.test(node.getAttribute?.("class") || "");
+    const ownNode = node => node?.nodeType === 1 && (node.matches?.("[data-gc-verdict],[data-gc-player-kd],[data-gc-prime],#gc-analyzer-style") || node === tipHost || node === panelHost);
     new MutationObserver(records => {
       let repaint = !records?.length;
       let rooms = repaint;
@@ -1551,7 +1655,7 @@
           if (record.attributeName === "href" || record.attributeName === "src") rooms = true;
         } else if (record.type === "childList") {
           const nodes = [...record.addedNodes, ...record.removedNodes];
-          if (nodes.length && nodes.every(ownNode)) continue;
+          if (nodes.length && nodes.every(node => ownNode(node) || boosterNode(node))) continue;
           repaint = rooms = true;
         } else repaint = true;
         if (rooms) break;

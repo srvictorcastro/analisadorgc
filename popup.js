@@ -33,7 +33,7 @@
       run = () => { $("#own-lobby").focus(); $("#baseline").scrollIntoView({ block: "nearest" }); };
     } else if (currentData?.own && steamKeyConfigured === false) {
       title = "Complete a análise de contas";
-      description = "A chave gratuita da Steam permite conferir horas de CS2, idade da conta e bans. A comparação básica já funciona sem ela.";
+      description = "Sem a chave, horas de CS2, idade da conta e bans vêm do perfil público da Steam, que é mais lento. A chave gratuita acelera a checagem.";
       action = "Configurar chave Steam";
       run = () => {
         if (dashboard) $(".settings").open = true;

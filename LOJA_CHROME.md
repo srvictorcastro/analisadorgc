@@ -60,7 +60,7 @@ Textos prontos para os campos da aba **Privacidade** (todos abaixo de 1.000 cara
 
 **Justificativa de Permissão do host**
 
-> O acesso a gamersclub.com.br, seus subdomínios e cs.gamersclub.gg permite ler lobbies e perfis e consultar estatísticas da GC. api.steampowered.com recebe Steam ID e a chave Steam opcional para checar horas, idade e bans; csrep.gg recebe Steam ID e a chave CSRep opcional. cswatch.gg e api-public.cs-prod.leetify.com recebem Steam IDs para dados públicos de conta e desempenho. www.warmupserver.net fornece a lista pública de servidores DM. A extensão acessa apenas esses domínios para as funções exibidas.
+> O acesso a gamersclub.com.br, seus subdomínios e cs.gamersclub.gg permite ler lobbies e perfis e consultar estatísticas da GC. api.steampowered.com recebe Steam ID e a chave Steam opcional para checar horas, idade e bans; sem chave, steamcommunity.com fornece os mesmos dados do perfil público do jogador; csrep.gg recebe Steam ID e a chave CSRep opcional. cswatch.gg e api-public.cs-prod.leetify.com recebem Steam IDs para dados públicos de conta e desempenho. www.warmupserver.net fornece a lista pública de servidores DM. A extensão acessa apenas esses domínios para as funções exibidas.
 
 **Código remoto:** marque **“Não, não estou usando Código remoto”**. Se o campo **Justificativa** continuar obrigatório, use: “Todos os scripts JavaScript executados estão incluídos no ZIP da extensão. As APIs externas retornam dados, que são interpretados pelo código local; nenhum código remoto é carregado ou executado.”
 

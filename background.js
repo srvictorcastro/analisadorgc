@@ -205,6 +205,61 @@ async function dmServers() {
   dmCache = { value, expires: Date.now() + 20_000 };
   return value;
 }
+// Without a Steam key: the same facts from the player's public Steam profile, so everyone in a lobby gets the same
+// verdict whether they set a key or not. The XML has the creation date, the VAC ban and the hours of the games played
+// in the last two weeks; the game bans are only on the page. Cookies stay out (credentials: "omit"): signed in, Steam
+// would show each user their own friends' private data. Steam answered 429 after some 35 profiles in 6 s, so: 5 at
+// once, then one every 6 s (the pace of the GC profile pages, which give the Steam id); whoever would wait over 12 s is left for the next refresh, and a 429 stops it for 5 minutes.
+const PUBLIC_STEAM_GAP = 6000;
+const publicSteam = { next: 0, pausedUntil: 0 };
+async function steamPage(url) {
+  if (publicSteam.pausedUntil > Date.now()) throw new Error("Steam limitou as consultas");
+  const response = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(8000) });
+  if (response.status === 429) publicSteam.pausedUntil = Date.now() + 300_000;
+  if (!response.ok) throw new Error(`Perfil Steam: HTTP ${response.status}`);
+  return response.text();
+}
+function parsePublicSteam(xml, html, now = Date.now()) {
+  const tag = (text, name) => text.match(new RegExp(`<${name}>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</${name}>`))?.[1].trim();
+  const visibility = Number(tag(xml, "visibilityState"));
+  if (!visibility) return null;
+  const privateProfile = visibility !== 3;
+  // "February 10, 2017", or "December 4" for an account made this year.
+  const since = tag(xml, "memberSince");
+  const created = since ? Date.parse(`${since}${/\d{4}$/.test(since) ? "" : `, ${new Date(now).getFullYear()}`} UTC`) : NaN;
+  const ageDays = Number.isFinite(created) ? Math.max(0, Math.floor((now - created) / 86_400_000)) : null;
+  const game = [...xml.matchAll(/<mostPlayedGame>([\s\S]*?)<\/mostPlayedGame>/g)].map(match => match[1]).find(text => /\/app\/730\b/.test(text));
+  const played = Number(String((game && tag(game, "hoursOnRecord")) ?? "").replace(/,/g, "") || NaN);
+  const hours = Number.isFinite(played) ? Math.round(played) : null;
+  // Someone in a GC lobby plays CS2, so a public profile that doesn't list it is hiding its games.
+  const hoursHidden = hours === null;
+  const vacBanned = tag(xml, "vacBanned") === "1";
+  // Already out by the XML alone: the page (html null = not fetched yet) would change nothing.
+  const failed = vacBanned || (hours !== null && hours <= 1000) || (ageDays !== null && ageDays < 365);
+  if (!failed && html === null) return { needsPage: true, custom: tag(xml, "customURL") };
+  if (html !== null && !/class="[^"]*(?:profile_page|profile_header)/.test(html)) return null;
+  const bans = (html || "").match(/class="profile_ban_status"[\s\S]{0,1500}/)?.[0] || "";
+  const gameBans = html === null ? null : /multiple game bans/i.test(bans) ? 2 : Number(bans.match(/(\d+)\s+game bans? on record/i)?.[1] || 0);
+  return { v: 2, source: "public", checkedAt: now, hours, ageDays, hoursHidden, privateProfile,
+    hoursOk: hours === null ? null : hours > 1000, ageOk: ageDays === null ? null : ageDays >= 365,
+    vacBanned: vacBanned || /VAC bans? on record/i.test(bans), gameBans,
+    reason: privateProfile ? "Perfil Steam privado: horas e idade da conta ocultas" : hoursHidden ? "Horas de CS2 privadas na Steam" : null };
+}
+async function publicSteamCheck(steamId) {
+  const now = Date.now();
+  const at = Math.max(publicSteam.next, now - 4 * PUBLIC_STEAM_GAP);
+  if (publicSteam.pausedUntil > now || at - now > 12_000) return null;
+  publicSteam.next = at + PUBLIC_STEAM_GAP;
+  if (at > now) await new Promise(resolve => setTimeout(resolve, at - now));
+  try {
+    const xml = await steamPage(`https://steamcommunity.com/profiles/${steamId}/?xml=1&l=english`);
+    const first = parsePublicSteam(xml, null);
+    if (!first?.needsPage) return first;
+    // Straight to the custom address, when there is one: /profiles/ would only redirect to it.
+    const path = /^[\w-]{2,64}$/.test(first.custom || "") ? `id/${first.custom}` : `profiles/${steamId}`;
+    return parsePublicSteam(xml, await steamPage(`https://steamcommunity.com/${path}/?l=english`));
+  } catch { return null; }
+}
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "DM_SERVERS") {
     dmServers().then(sendResponse).catch(() => sendResponse({ error: "Falha ao buscar os servidores." }));
@@ -380,7 +435,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (!/^\d{17}$/.test(message.steamId || "")) return { hoursOk: null, ageOk: null, reason: "Steam ID indisponível" };
       const { steamApiKey } = await chrome.storage.local.get("steamApiKey");
-      if (!/^[a-f0-9]{32}$/i.test(steamApiKey || "")) return { hoursOk: null, ageOk: null, noKey: true, reason: "Configure a chave Steam no popup" };
+      if (!/^[a-f0-9]{32}$/i.test(steamApiKey || "")) return await publicSteamCheck(message.steamId) ||
+        { hoursOk: null, ageOk: null, noKey: true, reason: "Perfil público da Steam indisponível agora; com a chave Steam a checagem é direta" };
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
       const getJson = async (path, params, service = false) => {
