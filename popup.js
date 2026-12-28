@@ -82,19 +82,18 @@
     }
     return row;
   }
-  // The win chance bar (GCAnalyzer.winChance): green from 55%, red up to 45%; the tick marks 50%.
+  // The win chance bar (GCAnalyzer.winChance, only once the model has proven itself): green from 55%, red up to 45%.
   function chanceBar(chance) {
-    const block = node("div", "chance-block");
     const excluded = chance.accountAlertExcluded || chance.smurfOrTrapExcluded;
     const row = node("div", `chance ${excluded ? "neutral" : chance.tone}`);
-    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}${chance.smurfOrTrapExcluded ? "Não considera o risco de smurf/armadilha. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withRating ? ", no rating GC" : ""}${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D ponderado" : ""}${chance.withMaps ? ", nos mapas" : ""}${chance.withPremade ? ", no premade" : ""}. ` +
-      `${chance.calibrated ? "Pesos reajustados com as suas partidas verificadas. " : "Os pesos se reajustam sozinhos após 15 partidas verificadas. "}Confira os Acertos.`;
+    row.title = `Chance de vitória da sua equipe: ${chance.value}%.` +
+      `${chance.accountAlertExcluded ? " Não considera alertas de conta." : ""}${chance.smurfOrTrapExcluded ? " Não considera o risco de smurf ou armadilha." : ""}`;
     const bar = node("span", "chance-bar");
     bar.append(node("i"));
     bar.firstChild.style.width = `${chance.value}%`;
-    row.append(node("small", "", excluded ? "Só números" : "Vitória"), bar, node("b", "", `${chance.value}%`));
-    const count = currentData?.chanceSamples || 0;
-    block.append(row, node("small", "chance-note", `Estimativa experimental · ${count} partida${count === 1 ? "" : "s"} neste modelo`));
+    row.append(node("small", "", "Vitória"), bar, node("b", "", `${chance.value}%`));
+    const block = node("div", "chance-block");
+    block.append(row, node("small", "chance-note", `O favorito venceu ${chance.accuracy}% de ${chance.tested} partidas de teste`));
     return block;
   }
   const accountState = GCAnalyzer.accountState;
@@ -324,7 +323,7 @@
     renderOwn(data);
     renderProgress(data);
     const search = $("#dashboard-search")?.value.trim().toLocaleLowerCase("pt-BR") || "";
-    const ranked = data.own ? GCAnalyzer.rankLobbies(data.lobbies, data.own, data.chanceCalibration).filter(({ lobby }) => !search ||
+    const ranked = data.own ? GCAnalyzer.rankLobbies(data.lobbies, data.own, data.chanceModel).filter(({ lobby }) => !search ||
       lobby.title.toLocaleLowerCase("pt-BR").includes(search) ||
       lobby.players.some(player => player.name.toLocaleLowerCase("pt-BR").includes(search))) : [];
 
@@ -368,10 +367,18 @@
     row.append(node("span", "verdict-icon", ICONS[tone]), node("b", "", name), ...(withBar ? [bar] : []), score);
     return row;
   }
-  function renderAccuracy(results) {
+  // Where the win chance stands: how many matches it has learnt from and, once tested, how often it was right.
+  function chanceStatus(model) {
+    const text = model.proven ? `Chance de vitória ativa: o favorito venceu ${model.accuracy}% de ${plural(model.tested, "partida")} de teste.`
+      : model.count < model.goal ? `Chance de vitória escondida até provar que acerta: aprendeu com ${model.count} de ${model.goal} partidas do lobby.`
+        : `Chance de vitória escondida: em ${plural(model.tested, "partida")} de teste o favorito venceu ${model.accuracy}%, pouco para confiar.`;
+    return node("p", "hint", text);
+  }
+  function renderAccuracy(results, learnt) {
     const box = $("#accuracy");
     const summary = GCAnalyzer.verdictAccuracy(results);
-    box.hidden = !summary.total.matches;
+    const model = GCAnalyzer.chanceModel(learnt);
+    box.hidden = !summary.total.matches && !model.count;
     if (box.hidden) return;
     const head = node("div", "accuracy-head");
     head.append(node("h2", "panel-label", "Acertos"), node("span", "", summary.total.matches
@@ -381,13 +388,14 @@
     box.append(node("p", "hint", !summary.total.matches
       ? "Vitórias da sua equipe contra salas de cada veredito. Aparece aqui depois de jogar contra uma sala analisada."
       : summary.total.matches < 20 ? "Poucas partidas ainda: os números ficam confiáveis a partir de umas 20." : "Vitórias da sua equipe contra salas de cada veredito."));
+    box.append(chanceStatus(model));
     if (!dashboard || !summary.total.matches) return;
     const labels = node("div", "acc-sub");
     labels.append(node("h2", "panel-label", "Por veredito"));
     for (const count of summary.labels) labels.append(accuracyRow(count.tone, count.label, count, false));
     // Predicted chance against the real win rate: when they drift apart, the chance needs retuning.
     const calibration = node("div", "acc-sub");
-    calibration.append(node("h2", "panel-label", "Chance prevista × real"));
+    calibration.append(node("h2", "panel-label", "Chance antiga × real"));
     for (const band of summary.calibration) {
       const row = node("div", "acc-row acc-cal");
       row.title = `Salas com chance prevista de ${band.band} (média ${band.predicted}%): vocês ganharam ${band.wins} de ${band.matches}`;
@@ -403,10 +411,6 @@
         .filter(Boolean).join(" "));
       calibration.append(quality);
     }
-    const calCount = GCAnalyzer.chanceCalibration(results).count;
-    calibration.append(node("p", "hint", calCount >= 15
-      ? `Calibração automática v4 ativa (${calCount} partidas verificadas neste modelo).`
-      : `Calibração automática v4: ${calCount}/15 partidas verificadas para reajustar os pesos.`));
     const recent = node("ul", "acc-recent");
     for (const result of summary.recent) {
       const item = node("li");
@@ -423,9 +427,11 @@
     });
     box.append(labels, ...(summary.calibration.length ? [calibration] : []), latest, reset);
   }
-  chrome.storage.local.get("verdictResults").then(({ verdictResults }) => renderAccuracy(verdictResults));
+  const loadAccuracy = () => chrome.storage.local.get(["verdictResults", "learnMatches"])
+    .then(({ verdictResults, learnMatches }) => renderAccuracy(verdictResults, learnMatches));
+  loadAccuracy();
   chrome.storage.onChanged?.addListener((changes, area) => {
-    if (area === "local" && changes.verdictResults) renderAccuracy(changes.verdictResults.newValue);
+    if (area === "local" && (changes.verdictResults || changes.learnMatches)) loadAccuracy();
   });
 
   // DM servers with a free slot (GC warmup servers and WarmupServer São Paulo), read by the background. "Entrar" opens

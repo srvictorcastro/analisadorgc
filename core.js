@@ -201,7 +201,7 @@
       .sort((a, b) => mapScore(b) - mapScore(a) || b.matches - a.matches);
     if (!ranked.length) return null;
     const usual = regulars(ranked);
-    return { best: ranked.find(entry => entry.matches >= 5) || ranked[0], ranked, players: withMaps.length,
+    return { best: [10, 5, 1].map(min => ranked.find(entry => entry.matches >= min)).find(Boolean), ranked, players: withMaps.length,
       most: [...ranked].sort((a, b) => b.matches - a.matches)[0], worst: usual.length > 1 ? usual.at(-1) : null };
   }
   // Every map the user's team plays (5+ pooled matches, else 2+) against a room, best first: edge = our shrunk win
@@ -243,10 +243,13 @@
     }).sort((a, b) => a.gap - b.gap).map(({ gap, ...entry }) => ({ ...entry, edge: Math.round(gap * 100) || 0 }));
   }
   // The maps the GC plays now, read from the maps of everybody's recent matches on the page, so maps that left the
-  // pool drop out of the team figures. Needs 30+ recent matches and 5+ maps; otherwise no filter.
+  // pool drop out of the team figures; a map in under 1% of them (a stray special queue) is out too. Needs 30+ recent
+  // matches and 5+ maps; otherwise no filter.
   function activeMapPool(players) {
     const recent = players.flatMap(player => Array.isArray(player.form) ? player.form : []).map(match => mapName(match?.map)).filter(Boolean);
-    const pool = new Set(recent);
+    const counts = new Map();
+    for (const map of recent) counts.set(map, (counts.get(map) || 0) + 1);
+    const pool = new Set([...counts].filter(([, count]) => count >= recent.length / 100).map(([map]) => map));
     return recent.length >= 30 && pool.size >= 5 ? pool : null;
   }
   // Every eligible map is ordered from the best matchup for us to the worst. The room's strongest map is separate.
@@ -454,7 +457,6 @@
     const pool = activeMapPool(lobbies.flatMap(lobby => lobby.players));
     const ownMaps = own ? teamMaps(own.players, pool, 1) : null;
     const ourForm = own ? recentTeamForm(own.players) : null;
-    const ownPremade = own ? premadeSize(own.players) : null;
     const candidates = lobbies.filter(lobby => lobby.roomId !== ownRoomId).map(lobby => {
       const summary = summarizeLobby(lobby.players);
       const maps = teamMaps(lobby.players, pool);
@@ -471,12 +473,11 @@
       const kdDifference = own && ownSummary.kdCount === own.players.length && summary.kdCount === lobby.players.length &&
         ownSummary.kd !== null && summary.kd !== null ? summary.kd - ownSummary.kd : null;
       const strengthDifference = Number.isFinite(summary.strength) && Number.isFinite(ownSummary?.strength) ? summary.strength - ownSummary.strength : null;
-      const kdSample = kdDifference !== null ? Math.min(summary.kdMatches, ownSummary.kdMatches) : null;
       const theirForm = recentTeamForm(lobby.players);
       const formDifference = Number.isFinite(ourForm) && Number.isFinite(theirForm) ? theirForm - ourForm : null;
-      return { ...lobby, summary, levelDifference, effectiveLevelDifference, ratingDifference, kdDifference, kdSample, strengthDifference, formDifference, maps, mapPick, mapAdvantage,
+      return { ...lobby, summary, levelDifference, effectiveLevelDifference, ratingDifference, kdDifference, strengthDifference, formDifference, maps, mapPick, mapAdvantage,
         mapOrder: edges, mapVeto: mapVeto(ownMaps, maps, mapAdvantage),
-        ownMapsKnown: Boolean(ownMaps), premade: premadeSize(lobby.players), ownPremade,
+        ownMapsKnown: Boolean(ownMaps), premade: premadeSize(lobby.players),
         spread: levelSpread(lobby.players, comparable ? ownSummary.averageLevel : null),
         relative: levelDifference === null ? "unknown" : levelDifference < 0 ? "weaker" : levelDifference > 0 ? "stronger" : "equal" };
     });
@@ -532,7 +533,61 @@
     if (player.watch?.flagged) alerts.push("sinalização no CSWatch");
     return alerts;
   }
+  // The short mark on the player's slot in the room card; the full reason is in its tooltip.
+  function accountMark(player) {
+    const alerts = accountAlerts(player);
+    if (!alerts.length) return null;
+    const steam = player.steam || {};
+    const rep = player.rep || {};
+    const banned = steam.vacBanned || steam.gameBans > 0 || rep.vacBan || rep.gameBan || rep.faceitBan;
+    return { text: banned ? "Ban" : steam.ageOk === false ? "Nova" : steam.hoursOk === false ? "Horas" : "Alerta",
+      tone: banned ? "bad" : "warn", title: alerts.join("; ") };
+  }
   const decimal = (value, digits) => value.toFixed(digits).replace(".", ",");
+  // Why a player was punished on FACEIT, from CSWatch's reasons ("Banned on FACEIT for smurfing since 3 Apr 2026").
+  const FACEIT_REASONS = [[/smurf/i, "smurf"], [/cheat/i, "cheat"], [/multiple accounts/i, "várias contas"], [/ban evasion/i, "burlar ban"],
+    [/toxic|abus|verbal|harass/i, "ofensas"], [/grief|sabotag|team ?(?:kill|damage)|troll/i, "atrapalhar o time"], [/afk|leav|abandon/i, "abandonar partidas"]];
+  function faceitBan(player) {
+    const text = (player.watch?.factors || []).find(factor => /^banned on faceit/i.test(factor));
+    if (!text) return player.rep?.faceitBan ? "Ban na FACEIT" : null;
+    const reason = FACEIT_REASONS.find(([pattern]) => pattern.test(text))?.[1] || text.match(/ for (.+?)(?: since .*)?$/i)?.[1];
+    const year = text.match(/ since .*?(\d{4})$/i)?.[1];
+    return `Ban na FACEIT${reason ? ` por ${reason}` : ""}${year ? ` (${year})` : ""}`;
+  }
+  // The user's recent matches with this player on their side: { matches, wins }, from the line-ups the page already
+  // has (match id → [team A ids, team B ids]). Null when there is none.
+  function togetherHistory(me, playerId, rosters) {
+    const mine = String(me?.gcId ?? me?.id ?? "");
+    const matches = (me?.form || []).filter(match => typeof match?.won === "boolean" &&
+      rosters.get(String(match.id))?.some(side => side.includes(mine) && side.includes(String(playerId))));
+    return matches.length ? { matches: matches.length, wins: matches.filter(match => match.won).length } : null;
+  }
+  // Who has just joined the user's room: how they play (the score every view uses), bans and account alerts, and what
+  // the user already knows of them (their own mark on the GC and recent matches together). No source publishes
+  // reports or "troll" marks of a GC player, so that is never claimed. annotation: "negative" | "positive" | null.
+  function teammateReport(player, { annotation = null, together = null } = {}) {
+    const skill = player.stats ? skillScore(player) : null;
+    const game = !player.stats ? { text: player.error ? "Sem dados da GC" : "Analisando…", tone: "" }
+      : !skill ? { text: player.stats.matches > 0 && Number.isFinite(player.stats.kd)
+        ? `K/D ${decimal(player.stats.kd, 2)} em só ${player.stats.matches} partida${player.stats.matches === 1 ? "" : "s"}` : "Sem partidas nos últimos 2 meses", tone: "" }
+        : { text: `${skill.tier} · K/D ${decimal(skill.kd, 2)} em ${skill.kdMatches} partida${skill.kdMatches === 1 ? "" : "s"}`,
+          tone: skill.score >= 62 ? "good" : skill.score < 40 ? "bad" : "" };
+    const steam = player.steam || {};
+    const rep = player.rep || {};
+    const bans = [steam.vacBanned || rep.vacBan ? "Ban VAC" : null, steam.gameBans > 0 || rep.gameBan ? "Ban em jogo na Steam" : null, faceitBan(player),
+      player.watch?.flagged ? "Marcado como cheater no CSWatch" : null,
+      player.watch?.parts?.community_reports < 100 ? "Denúncias no CSWatch" : null].filter(Boolean);
+    const doubts = [steam.ageOk === false ? Number.isFinite(steam.ageDays) ? `Conta nova: ${steam.ageDays} dias` : "Conta nova" : null,
+      steam.hoursOk === false ? Number.isFinite(steam.hours) ? `Só ${Math.round(steam.hours)} h de CS2` : "Poucas horas de CS2" : null].filter(Boolean);
+    const unchecked = !player.stats || steam.pending ? "Checando…" : steam.noKey ? "Bans não checados: falta a chave Steam"
+      : steam.hoursOk == null && steam.ageOk == null && !player.watch?.parts ? "Steam não vinculada ou privada" : null;
+    const account = bans.length || doubts.length ? { text: [...bans, ...doubts].join(" · "), tone: bans.length ? "bad" : "warn" }
+      : unchecked ? { text: unchecked, tone: "" } : { text: "Sem ban conhecido", tone: "good" };
+    const past = [annotation === "negative" ? "Você marcou negativo na GC" : annotation === "positive" ? "Você marcou positivo na GC" : null,
+      together ? `${together.wins}V ${together.matches - together.wins}D juntos nas suas últimas partidas` : null].filter(Boolean);
+    return { game, account, past: past.length ? { text: past.join(" · "), tone: annotation === "negative" ? "bad" : annotation === "positive" ? "good" : "" } : null,
+      alert: bans.length > 0 || annotation === "negative", tone: bans.length || annotation === "negative" ? "bad" : doubts.length ? "warn" : game.tone };
+  }
   const delta = (label, value, digits = 2) => Number.isFinite(value) ? `${label} ${value > 0 ? "+" : ""}${decimal(value, digits)}` : null;
   const historyText = history => history ? `Já enfrentamos: ${history.wins}V ${history.matches - history.wins}D` : null;
   // Verdict shown on each GC room card: should the user's team challenge this room?
@@ -589,47 +644,139 @@
     return { tone: "warn", label: "Provável boa", reasons: [...deltas, noKey ? "Sem chave Steam: contas não checadas"
       : checking ? `Checando contas na Steam (${checking})` : `Steam sem dados (${pending.length})`] };
   }
-  // Model v2 includes the level gap, team play score, two-month K/D and recent form. The latter two have modest
-  // weights because they overlap with the play score. Match results from this model can correct a persistent bias,
-  // but only after 20 verified games and with a strong prior so a short streak cannot swing the prediction.
-  // Model v4: logistic model over six aligned gaps, each oriented so that positive favours the user's team —
-  //   level    (effective GC level gap using matchmakingLevel, plus non-matched smurf & trap corrections),
-  //   strength (per 10 points of Força / Nota do time),
-  //   kd       (reliability-weighted team K/D gap, capped at ±0.6 and shrunk by sample size),
-  //   rating   (average GC rating gap in units of 150 points, separating teams at the same integer level),
-  //   maps     (shrunk winrate edge on the best playable map, capped at ±0.35),
-  //   premade  (premade stack size advantage/disadvantage).
-  // Calibration keeps intercept tightly anchored around 0 (±0.18) so a balanced 0-gap lobby stays near 50%.
-  const CHANCE_MODEL_VERSION = 4;
-  const CHANCE_PRIOR = { level: 0.22, strength: 0.12, kd: 0.35, rating: 0.12, maps: 0.4, premade: 0.15 };
-  const CHANCE_KEYS = Object.keys(CHANCE_PRIOR);
-  const CHANCE_MIN_FIT = 15;
-  const KD_SAMPLE = 15;
-  const sigmoid = z => 1 / (1 + Math.exp(-z));
-  function chanceFeatures(lobby) {
-    if (!Number.isFinite(lobby.levelDifference)) return null;
-    const baseLevelGap = Number.isFinite(lobby.effectiveLevelDifference) ? lobby.effectiveLevelDifference : lobby.levelDifference;
-    const smurfs = lobby.spread?.smurfs || [];
-    const smurfCorrection = smurfs.length && lobby.players?.length ?
-      smurfs.reduce((sum, smurf) => {
-        const covered = smurf.matched && Number.isFinite(smurf.level) ? Math.max(0, smurf.matched - smurf.level) : 0;
-        const extra = Number.isFinite(smurf.kd) && smurf.kd >= 1.3 ? 2 : 0;
-        return sum + Math.max(0, (smurf.gap || 0) + extra - covered);
-      }, 0) / lobby.players.length : 0;
-    const trapCorrection = lobby.spread?.trap && Number.isFinite(lobby.spread.coreDifference) ?
-      Math.max(0, (lobby.spread.coreDifference - baseLevelGap) / 2) : 0;
-    const round = value => Math.round(value * 1000) / 1000 || 0;
-    const kdReliability = Number.isFinite(lobby.kdSample) ? lobby.kdSample / (lobby.kdSample + KD_SAMPLE) : 1;
-    const mapEdge = Number.isFinite(lobby.mapPick?.edge) ? Math.max(-0.35, Math.min(0.35, lobby.mapPick.edge)) : 0;
-    const premadeGap = (lobby.premade || 0) - (lobby.ownPremade || 0);
-    return {
-      level: round(-(baseLevelGap + Math.max(smurfCorrection, trapCorrection))),
-      strength: Number.isFinite(lobby.strengthDifference) ? round(-lobby.strengthDifference / 10) : 0,
-      kd: Number.isFinite(lobby.kdDifference) ? round(-Math.max(-0.6, Math.min(0.6, lobby.kdDifference)) * kdReliability) : 0,
-      rating: Number.isFinite(lobby.ratingDifference) ? round(-Math.max(-1.5, Math.min(1.5, lobby.ratingDifference / 150))) : 0,
-      maps: round(mapEdge),
-      premade: (lobby.premade || lobby.ownPremade) ? round(-premadeGap / 5) : 0
+  // Win chance. The hand-weighted models up to v5 predicted the user's 116 settled matches no better than a coin, so
+  // the chance is now learnt from the matches of every full room seen in the lobby and stays hidden until it proves
+  // itself on matches it was not trained on.
+  //
+  // A team as it was before a match. Null unless every player has a GC rating and the team has a K/D.
+  function teamSnapshot(players) {
+    const ratings = players.map(player => player.rating).filter(rating => Number.isFinite(rating) && rating > 0);
+    const { kd } = summarizeLobby(players);
+    if (!players.length || ratings.length < players.length || !Number.isFinite(kd)) return null;
+    return { rating: Math.round(ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length), kd: Math.round(kd * 1000) / 1000,
+      form: recentTeamForm(players), maps: (teamMaps(players, null, 1)?.ranked || []).map(({ map, wins, matches }) => [map, wins, matches]) };
+  }
+  // The gaps between two teams, positive when they favour the first. Each is in units of about one usual gap. The
+  // level is left out: it is the rating cut into steps. Both teams veto their worst maps, so maps = the median edge.
+  const CHANCE_KEYS = ["rating", "kd", "form", "maps"];
+  function teamGaps(ours, theirs) {
+    if (!ours || !theirs) return null;
+    const record = (team, map) => { const found = team.maps.find(([name]) => name === map); return { wins: found?.[1] || 0, matches: found?.[2] || 0 }; };
+    const edges = [...new Set([...ours.maps, ...theirs.maps].map(([map]) => map))].map(map => [record(ours, map), record(theirs, map)])
+      .filter(([a, b]) => a.matches + b.matches >= 10).map(([a, b]) => shrunk(a) - shrunk(b));
+    const gap = (value, unit) => Math.round(Math.max(-4, Math.min(4, value / unit)) * 1000) / 1000 || 0;
+    return { rating: gap(ours.rating - theirs.rating, 150), kd: gap(ours.kd - theirs.kd, 0.1),
+      form: Number.isFinite(ours.form) && Number.isFinite(theirs.form) ? gap(ours.form - theirs.form, 0.1) : 0,
+      maps: edges.length ? gap(median(edges), 0.1) : 0 };
+  }
+  // A player put back to before a match that is already in their data, so the result can't leak into what predicts it:
+  // the rating without the points of that match and later ones, the form up to it, and the month and map records
+  // without it. line = the player's kills and deaths there. Null when any of it can't be undone.
+  function beforeMatch(player, matchId, line) {
+    const form = Array.isArray(player?.form) ? player.form : [];
+    const index = form.findIndex(match => String(match.id) === String(matchId));
+    const match = form[index];
+    const since = form.slice(index);
+    if (!match || typeof match.won !== "boolean" || !(player.rating > 0) || !since.every(entry => Number.isFinite(entry.ratingDiff)) ||
+      !Number.isFinite(line?.kills) || !Number.isFinite(line?.deaths)) return null;
+    const without = stats => {
+      if (!stats || stats.matches < 1 || stats.kills < line.kills || stats.deaths < line.deaths) return stats;
+      return combineMonths([{ ...stats, matches: stats.matches - 1, kills: stats.kills - line.kills, deaths: stats.deaths - line.deaths,
+        wins: Math.max(0, stats.wins - Number(match.won)), losses: Math.max(0, stats.losses - Number(!match.won)) }]);
     };
+    const maps = player.maps?.all && { ...player.maps, all: player.maps.all.map(entry => entry.map !== match.map ? entry
+      : { ...entry, matches: entry.matches - 1, wins: Math.max(0, entry.wins - Number(match.won)) }).filter(entry => entry.matches > 0) };
+    return { ...player, rating: player.rating - since.reduce((sum, entry) => sum + entry.ratingDiff, 0), form: form.slice(0, index),
+      stats: without(player.stats), monthStats: without(player.monthStats), maps };
+  }
+  // learnLog: every full room seen, as it was then ({ key, after: newest match id, seenAt, team }). An entry waits up
+  // to 12 hours for the room's next match.
+  const LEARN_LOG_MAX = 400;
+  function logRooms(log, rooms, now = Date.now()) {
+    const kept = (Array.isArray(log) ? log : []).filter(entry => now - entry.seenAt < LOG_TTL);
+    let changed = kept.length !== (log?.length || 0);
+    for (const { players } of rooms) {
+      const key = roomKey(players);
+      // The first snapshot stays until the room's next match is learnt: a later one could already include it.
+      if (players.length !== 5 || key.split(",").length !== 5 || kept.some(entry => entry.key === key)) continue;
+      const after = latestMatchId(players);
+      const team = after === null ? null : teamSnapshot(players);
+      if (!team) continue;
+      kept.push({ key, after, seenAt: now, team });
+      changed = true;
+    }
+    return { log: kept.slice(-LEARN_LOG_MAX), changed };
+  }
+  // The first match each logged room played after it was seen: { id, won, key }, found in the forms of players the
+  // page looked up again (forms: GC id → form), so it costs no request. 3 of the 5 must agree on match and result.
+  function playedRooms(log, forms) {
+    return (Array.isArray(log) ? log : []).map(entry => {
+      const counts = new Map();
+      for (const id of entry.key.split(",")) for (const match of forms.get(id) || []) {
+        if (!(Number(match?.id) > entry.after) || typeof match.won !== "boolean") continue;
+        const label = `${match.id}:${match.won}`;
+        counts.set(label, (counts.get(label) || 0) + 1);
+      }
+      const first = [...counts].filter(([, count]) => count >= 3).map(([label]) => label.split(":"))
+        .sort((a, b) => Number(a[0]) - Number(b[0]))[0];
+      return first ? { id: first[0], won: first[1] === "true", key: entry.key } : null;
+    }).filter(Boolean);
+  }
+  const sigmoid = z => 1 / (1 + Math.exp(-z));
+  // Logistic regression with no base line (even teams = 50%) and weights pulled towards 0 (spread 0.3). A figure whose
+  // weight comes out negative (a better K/D that "loses" matches) is noise: it is dropped and the rest fitted again.
+  function fitChance(samples) {
+    let keys = [...CHANCE_KEYS];
+    for (;;) {
+      let theta = keys.map(() => 0);
+      for (let step = 0; step < 15 && keys.length; step++) {
+        const gradient = theta.map(value => -value / 0.09);
+        const hessian = theta.map((_, i) => theta.map((__, j) => i === j ? 1 / 0.09 : 0));
+        for (const { x, won } of samples) {
+          const p = sigmoid(keys.reduce((sum, key, i) => sum + x[key] * theta[i], 0));
+          keys.forEach((key, i) => {
+            gradient[i] += (Number(won) - p) * x[key];
+            keys.forEach((other, j) => { hessian[i][j] += p * (1 - p) * x[key] * x[other]; });
+          });
+        }
+        const move = solve(hessian, gradient);
+        if (!move) break;
+        theta = theta.map((value, i) => value + move[i]);
+        if (Math.max(...move.map(Math.abs)) < 1e-6) break;
+      }
+      const worst = theta.length ? theta.indexOf(Math.min(...theta)) : -1;
+      if (worst < 0 || theta[worst] >= 0) return Object.fromEntries(CHANCE_KEYS.map(key => [key, keys.includes(key) ? theta[keys.indexOf(key)] : 0]));
+      keys = keys.filter((_, i) => i !== worst);
+    }
+  }
+  const predictChance = (weights, x) => sigmoid(CHANCE_KEYS.reduce((sum, key) => sum + weights[key] * x[key], 0));
+  // The model and its exam. Matches go in order: each block of 20 is predicted by a model fitted only on the earlier
+  // ones (from the 61st match on). It is proven with 200+ matches, a favourite that wins clearly more than half the
+  // time (2 standard errors over 50%) and a squared error under the coin's 0.25. If it stops passing, it hides again.
+  const CHANCE_GOAL = 200;
+  const CHANCE_WARMUP = 60;
+  function chanceModel(matches) {
+    const samples = (Array.isArray(matches) ? matches : []).filter(match => typeof match?.won === "boolean" &&
+      CHANCE_KEYS.every(key => Number.isFinite(match.x?.[key]))).sort((a, b) => Number(a.id) - Number(b.id));
+    const model = { count: samples.length, goal: CHANCE_GOAL, tested: 0, accuracy: null, error: null, proven: false, weights: null };
+    if (samples.length <= CHANCE_WARMUP) return model;
+    let hits = 0;
+    let squared = 0;
+    for (let start = CHANCE_WARMUP; start < samples.length; start += 20) {
+      const weights = fitChance(samples.slice(0, start));
+      for (const { x, won } of samples.slice(start, start + 20)) {
+        const p = predictChance(weights, x);
+        hits += p === 0.5 ? 0.5 : Number((p > 0.5) === won);
+        squared += (p - Number(won)) ** 2;
+        model.tested++;
+      }
+    }
+    const rate = hits / model.tested;
+    model.accuracy = Math.round(rate * 100);
+    model.error = Math.round(squared / model.tested * 1000) / 1000;
+    model.proven = samples.length >= CHANCE_GOAL && rate - 2 * Math.sqrt(0.25 / model.tested) > 0.5 && squared / model.tested < 0.25;
+    model.weights = fitChance(samples);
+    return model;
   }
   // Solves A·v = b (small, dense) by Gaussian elimination with partial pivoting.
   function solve(matrix, vector) {
@@ -653,55 +800,20 @@
     }
     return out;
   }
-  function chanceCalibration(results) {
-    const samples = (Array.isArray(results) ? results : []).filter(result => result.modelVersion === CHANCE_MODEL_VERSION &&
-      result.x && CHANCE_KEYS.every(key => Number.isFinite(result.x[key])) && typeof result.won === "boolean");
-    if (samples.length < CHANCE_MIN_FIT) return { count: samples.length, intercept: 0, weights: null };
-    // Parameters: intercept, then one weight per feature. The prior keeps intercept tightly near 0 (spread 0.12)
-    // and each weight near its starting value, so balanced 0-gap lobbies stay near 50% even after streaks.
-    const mean = [0, ...CHANCE_KEYS.map(key => CHANCE_PRIOR[key])];
-    const precision = [1 / 0.12 ** 2, ...CHANCE_KEYS.map(key => 1 / Math.max(0.05, CHANCE_PRIOR[key]) ** 2)];
-    const rows = samples.map(result => [1, ...CHANCE_KEYS.map(key => result.x[key])]);
-    let theta = [...mean];
-    for (let step = 0; step < 25; step++) {
-      const gradient = theta.map((value, i) => -(value - mean[i]) * precision[i]);
-      const hessian = theta.map((_, i) => theta.map((__, j) => i === j ? precision[i] : 0));
-      rows.forEach((row, n) => {
-        const p = sigmoid(row.reduce((sum, value, i) => sum + value * theta[i], 0));
-        const error = Number(samples[n].won) - p;
-        row.forEach((value, i) => {
-          gradient[i] += error * value;
-          row.forEach((other, j) => { hessian[i][j] += p * (1 - p) * value * other; });
-        });
-      });
-      const delta = solve(hessian, gradient);
-      if (!delta) break;
-      theta = theta.map((value, i) => value + delta[i]);
-      if (Math.max(...delta.map(Math.abs)) < 1e-6) break;
-    }
-    // A fitted weight never flips sign (a higher level never helps the other side) and never more than triples.
-    const weights = Object.fromEntries(CHANCE_KEYS.map((key, i) =>
-      [key, Math.round(Math.max(0, Math.min(CHANCE_PRIOR[key] * 3, theta[i + 1])) * 1000) / 1000]));
-    return { count: samples.length, intercept: Math.round(Math.max(-0.18, Math.min(0.18, theta[0])) * 1000) / 1000, weights };
-  }
-  function winChance(lobby, calibration = null) {
-    const x = chanceFeatures(lobby);
+  // The user's team's chance against a room; null while the model hasn't proven itself or a team lacks data.
+  function winChance(lobby, own, model) {
+    if (!model?.proven) return null;
+    const x = teamGaps(teamSnapshot(own?.players || []), teamSnapshot(lobby.players || []));
     if (!x) return null;
-    const fitted = calibration?.weights && calibration.count >= CHANCE_MIN_FIT;
-    const weights = fitted ? calibration.weights : CHANCE_PRIOR;
-    const edge = (fitted ? calibration.intercept || 0 : 0) + CHANCE_KEYS.reduce((sum, key) => sum + x[key] * weights[key], 0);
-    const value = Math.round(Math.min(85, Math.max(15, 100 * sigmoid(edge))));
-    return { value, tone: value >= 55 ? "good" : value <= 45 ? "bad" : "warn", withStrength: Number.isFinite(lobby.strengthDifference),
-      withKd: Number.isFinite(lobby.kdDifference), withRating: Number.isFinite(lobby.ratingDifference),
-      withMaps: Number.isFinite(lobby.mapPick?.edge), withPremade: Boolean(lobby.premade || lobby.ownPremade),
-      calibrated: Boolean(fitted), modelVersion: CHANCE_MODEL_VERSION, x };
+    const value = Math.round(100 * predictChance(model.weights, x));
+    return { value, tone: value >= 55 ? "good" : value <= 45 ? "bad" : "warn", accuracy: model.accuracy, tested: model.tested };
   }
   // The verdict as every view shows it: with the map lines and the win chance, or with how many players are ready
   // while loading.
-  function lobbyVerdict(lobby, own, calibration = null) {
+  function lobbyVerdict(lobby, own, model = null) {
     const verdict = challengeVerdict(lobby, own);
     if (verdict.tone !== "loading") {
-      const chance = own ? winChance(lobby, calibration) : null;
+      const chance = own ? winChance(lobby, own, model) : null;
       if (chance && lobby.players.some(player => accountState(player) === "fail")) chance.accountAlertExcluded = true;
       if (chance && (lobby.spread?.smurfs?.length || lobby.spread?.trap)) chance.smurfOrTrapExcluded = true;
       return { ...verdict, maps: mapNotes(lobby, own), chance };
@@ -713,8 +825,8 @@
   // below wins often but pays little), then by win chance; otherwise they keep compareLobbies' order (weakest
   // first). The popup, the dashboard and the floating panel all list rooms this way.
   const TONE_ORDER = { good: 0, warn: 1, loading: 2, neutral: 3, bad: 4 };
-  function rankLobbies(lobbies, own, calibration = null) {
-    return (lobbies || []).filter(lobby => lobby.players.length >= 5).map(lobby => ({ lobby, verdict: lobbyVerdict(lobby, own, calibration) }))
+  function rankLobbies(lobbies, own, model = null) {
+    return (lobbies || []).filter(lobby => lobby.players.length >= 5).map(lobby => ({ lobby, verdict: lobbyVerdict(lobby, own, model) }))
       .sort((a, b) => TONE_ORDER[a.verdict.tone] - TONE_ORDER[b.verdict.tone] ||
         Number(inLevelWindow(b.lobby.levelDifference)) - Number(inLevelWindow(a.lobby.levelDifference)) ||
         (b.verdict.chance?.value ?? 0) - (a.verdict.chance?.value ?? 0));
@@ -736,8 +848,6 @@
       const key = roomKey(lobby.players);
       if (!["good", "warn", "bad"].includes(verdict.tone) || key.split(",").length < 5) continue;
       const seen = { tone: verdict.tone, label: verdict.label, chance: verdict.chance?.value ?? null,
-        ...(Number.isInteger(verdict.chance?.modelVersion) ? { modelVersion: verdict.chance.modelVersion } : {}),
-        ...(verdict.chance?.x ? { x: verdict.chance.x } : {}),
         title: lobby.title || "", seenAt: now };
       const entry = kept.find(item => item.key === key);
       if (entry) Object.assign(entry, seen);
@@ -769,9 +879,9 @@
       // The latest sighting before the match is the verdict the team acted on.
       const claims = open.filter(entry => Number(match.id) > entry.after && faced(entry, match)).sort((a, b) => b.seenAt - a.seenAt);
       if (!claims.length) continue;
-      const { tone, label, chance = null, modelVersion, x, title } = claims[0];
+      const { tone, label, chance = null, title } = claims[0];
       settled.push({ matchId: match.id, won: match.won, map: match.map, tone, label, chance,
-        ...(Number.isInteger(modelVersion) ? { modelVersion } : {}), ...(x ? { x } : {}), title, at: now });
+        title, at: now });
       done.add(match.id);
       open = open.filter(entry => !claims.includes(entry));
     }
@@ -806,20 +916,22 @@
   // Key figures of a room, with the gap to the user's team when there is one. tone "good" = the figure favours the
   // user's team (the room is weaker), "bad" = it favours the room.
   const gap = (value, digits) => Number.isFinite(value) ? `${value > 0 ? "+" : value < 0 ? "−" : "±"}${decimal(Math.abs(value), digits)}` : null;
-  const favour = value => !Number.isFinite(value) || value === 0 ? "" : value < 0 ? "good" : "bad";
+  // Gaps too small to mean anything stay uncoloured (K/D +0,02 used to show red next to "K/D quase igual").
+  const FAVOUR_MARGIN = { level: 0.5, rating: 50, kd: 0.05, strength: 3 };
+  const favour = (key, value) => !Number.isFinite(value) || Math.abs(value) < FAVOUR_MARGIN[key] ? "" : value < 0 ? "good" : "bad";
   function lobbyFacts(lobby) {
     const summary = lobby.summary || {};
     const facts = [];
     // A room far below isn't in the user's favour for points, so its level gap isn't green.
     if (Number.isFinite(summary.averageLevel)) facts.push({ key: "level", label: "Nv", value: decimal(summary.averageLevel, 1),
-      delta: gap(lobby.levelDifference, 1), tone: lobby.levelDifference <= -LEVEL_WINDOW ? "" : favour(lobby.levelDifference) });
+      delta: gap(lobby.levelDifference, 1), tone: lobby.levelDifference <= -LEVEL_WINDOW ? "" : favour("level", lobby.levelDifference) });
     if (Number.isFinite(summary.averageRating)) facts.push({ key: "rating", label: "Rating", value: String(Math.round(summary.averageRating)),
-      delta: gap(lobby.ratingDifference, 0), tone: favour(lobby.ratingDifference),
+      delta: gap(lobby.ratingDifference, 0), tone: favour("rating", lobby.ratingDifference),
       hint: "Média de Rating GC da sala. Ajuda a desempatar salas do mesmo nível." });
     if (Number.isFinite(summary.kd)) facts.push({ key: "kd", label: "K/D", value: decimal(summary.kd, 2),
-      delta: gap(lobby.kdDifference, 2), tone: favour(lobby.kdDifference) });
+      delta: gap(lobby.kdDifference, 2), tone: favour("kd", lobby.kdDifference) });
     if (Number.isFinite(summary.strength)) facts.push({ key: "strength", label: "Nota do time", value: `${summary.strength}/100`,
-      delta: gap(lobby.strengthDifference, 0), tone: favour(lobby.strengthDifference),
+      delta: gap(lobby.strengthDifference, 0), tone: favour("strength", lobby.strengthDifference),
       hint: `Média das notas de jogo (0–100) dos jogadores. Considera K/D e vitórias; ADR, KAST, CSRep e Leetify entram quando disponíveis. A diferença compara esta sala com a sua equipe.${Number.isFinite(summary.strengthVsLevel) ? ` Esta sala está ${summary.strengthVsLevel > 0 ? "+" : ""}${summary.strengthVsLevel} frente ao típico do nível.` : ""}` });
     const states = lobby.players.map(accountState);
     const flagged = states.filter(state => state === "fail").length;
@@ -1057,5 +1169,5 @@
     }
     return [...players.values()];
   }
-  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, vetoPlan, mapName, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, chanceCalibration, winChance, skillScore, impactZ, gcTop, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
+  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, vetoPlan, mapName, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, winChance, accountMark, togetherHistory, teammateReport, roomKey, teamSnapshot, teamGaps, beforeMatch, logRooms, playedRooms, chanceModel, skillScore, impactZ, gcTop, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
 })(typeof module === "object" && module.exports ? module.exports : globalThis);

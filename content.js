@@ -28,8 +28,7 @@
   let latestRun = 0;
   let runId = 0;
   let updatedAt = null;
-  let chanceSamples = 0;
-  let calibration = GC.chanceCalibration([]);
+  let chanceModel = GC.chanceModel([]);
   let refreshTimer;
   let chosenRoomId = null;
   let detectedOwnId = null;
@@ -292,13 +291,18 @@
   // Steam id (profile page) and then Steam, CSWatch and CSRep, one player at a time, outside the job pool, so a slow
   // line of profile pages never holds up the GC stats or the hover card. The background paces the pages. A failure
   // is retried by the next revalidation; a profile without Steam is asked again a day later (steamLookedAt).
+  // The players of the user's own room go ahead of everyone waiting.
   const steamLookups = new Set();
+  const steamWaiting = [];
   let steamChain = Promise.resolve();
-  function lookUpSteam(player, base) {
-    const key = player.id.toLowerCase();
-    if (steamLookups.has(key)) return;
-    steamLookups.add(key);
+  function lookUpSteam(waitingPlayer, waitingBase) {
+    const id = waitingPlayer.id.toLowerCase();
+    if (steamLookups.has(id)) return;
+    steamLookups.add(id);
+    steamWaiting.push({ key: id, player: waitingPlayer, base: waitingBase });
     steamChain = steamChain.then(async () => {
+      const first = steamWaiting.findIndex(entry => team.some(mate => mate.id.toLowerCase() === entry.key));
+      const [{ key, player, base }] = steamWaiting.splice(Math.max(0, first), 1);
       try {
         const { steamId, level } = await resolveId(player);
         const checks = await accountChecks(steamId);
@@ -351,7 +355,11 @@
       result.watch = watch.value;
     }
     if (leetify.value && !leetify.value.unavailable) { result.leetify = leetify.value; changed = true; }
-    if (recent.value) { Object.assign(result, recent.value); changed = true; }
+    if (recent.value) {
+      Object.assign(result, recent.value);
+      result.level = player.level ?? recent.value.card?.level ?? saved.level;
+      changed = true;
+    }
     if (changed) {
       try { await request("HISTORY_SAVE", { player: result }); } catch { /* saved with the next refresh */ }
     }
@@ -361,7 +369,10 @@
     try {
       const saved = await request("HISTORY_GET", { playerId: player.id });
       if (!saved?.player?.stats) return await firstLook(player, months);
-      const stale = { ...saved.player, name: player.name || saved.player.name };
+      // The level on the page is the current one; the saved one stayed as first seen (1 in 5 players was off by a
+      // level or more), so the GC's player card, refreshed every few hours, comes before it.
+      const stale = { ...saved.player, name: player.name || saved.player.name,
+        level: player.level ?? saved.player.card?.level ?? saved.player.level ?? null };
       remember(player, stale);
       return await revalidate(player, stale, months).catch(() => stale);
     } catch (error) { return { ...player, error: error.message || "Falha na consulta" }; }
@@ -487,8 +498,7 @@
       return { ...lobby, players, status: GC.assessLobby(players) };
     });
     progress = { total: ids.size, completed: done };
-    return { ...viewFor({ months: GC.monthKeys(), lobbies: merged, loading: done < ids.size }, rooms), progress, updatedAt,
-      chanceSamples, chanceCalibration: calibration };
+    return { ...viewFor({ months: GC.monthKeys(), lobbies: merged, loading: done < ids.size }, rooms), progress, updatedAt, chanceModel };
   }
   // Each player that finishes repaints the page, at most every 300 ms, so rooms fill in one by one.
   let republishTimer = null;
@@ -552,14 +562,78 @@
     const update = { verdictLog: GC.logVerdicts(settled.log, verdictsFor(data), data.own) };
     if (settled.changed) {
       update.verdictResults = settled.results;
-      calibration = GC.chanceCalibration(settled.results);
-      chanceSamples = calibration.count;
-      scheduleRepublish();
     }
     await chrome.storage.local.set(update);
   }
+  // The win chance learns from every full room on the page, not only the user's matches (GC.chanceModel). A room is
+  // noted the first time all five have fresh data; when its players show up again with a new match in their form, one
+  // match a minute, at most 15 a day, is settled: the scoreboard names the other team, and a rival room that was never
+  // seen is looked up and put back to before the match. Nothing is asked while the tab is hidden or the GC paused us.
+  const LEARN_PER_DAY = 15;
+  const LEARN_MAX = 1500;
+  const toNote = new Map();
+  let learning = false;
+  function noteRooms(data) {
+    for (const room of [data.own, ...data.lobbies]) {
+      if (room?.players.length !== 5 || !room.players.every(player => player.stats && Date.now() - player.lastMatchCheckedAt < 2 * RECENT_TTL)) continue;
+      const key = GC.roomKey(room.players);
+      if (!toNote.has(key)) toNote.set(key, { players: room.players });
+    }
+  }
+  async function settleRoom(played, log) {
+    const board = await schedule(() => gcJson(`/lobby/partida/${played.id}/1`), 0).promise;
+    const teams = GC.matchTeams(board)?.map(ids => [...ids].sort());
+    const side = teams?.findIndex(ids => ids.join(",") === played.key) ?? -1;
+    if (side < 0) return null; // the five that were seen aren't the five that played
+    const rivals = teams[1 - side];
+    if (rivals.length !== 5) return null;
+    let team = log.find(entry => entry.key === rivals.join(",") && entry.after < Number(played.id))?.team;
+    if (!team) {
+      const months = GC.monthKeys();
+      const players = await Promise.all(rivals.map(id => schedule(async () => {
+        const saved = (await request("HISTORY_GET", { playerId: id }))?.player;
+        // Card and maps are read again, so that they include the match that is then taken out.
+        return GC.beforeMatch(await recentData(id, months, { ...saved, slowCheckedAt: 0 }), played.id, GC.matchPlayerStats(board, id));
+      }, 0).promise));
+      team = players.every(Boolean) ? GC.teamSnapshot(players) : null;
+    }
+    const x = GC.teamGaps(log.find(entry => entry.key === played.key).team, team);
+    return x && { id: played.id, won: played.won, x, at: Date.now() };
+  }
+  async function learn() {
+    if (learning || !latest || document.hidden || pausedUntil > Date.now()) return;
+    learning = true;
+    try {
+      const stored = await chrome.storage.local.get(["learnLog", "learnMatches", "learnDay"]);
+      const { log, changed } = GC.logRooms(stored?.learnLog, toNote.values());
+      toNote.clear();
+      if (changed) await chrome.storage.local.set({ learnLog: log });
+      const day = new Date().toDateString();
+      const used = stored?.learnDay?.day === day ? stored.learnDay.count : 0;
+      if (used >= LEARN_PER_DAY || latest.loading) return;
+      const forms = new Map([...known.values()].filter(player => Array.isArray(player.form)).map(player => [String(player.gcId ?? player.id), player.form]));
+      const learnt = new Set((stored?.learnMatches || []).map(match => match.id));
+      const played = GC.playedRooms(log, forms);
+      // A match with both rooms noted costs a single request, so it goes first.
+      const both = room => played.filter(other => other.id === room.id).length;
+      const next = played.filter(room => !learnt.has(room.id)).sort((a, b) => both(b) - both(a))[0];
+      const settled = new Set(played.filter(room => learnt.has(room.id) || room.id === next?.id).map(room => room.key));
+      if (!settled.size) return;
+      let match = null;
+      if (next) {
+        await chrome.storage.local.set({ learnDay: { day, count: used + 1 } });
+        try { match = await settleRoom(next, log); } catch { /* the GC didn't answer: this match is skipped */ }
+      }
+      // Read again: another GC tab may have written meanwhile.
+      const now = await chrome.storage.local.get(["learnLog", "learnMatches"]);
+      const matches = now?.learnMatches || [];
+      await chrome.storage.local.set({ learnLog: (now?.learnLog || []).filter(entry => !settled.has(entry.key)),
+        ...(match && !matches.some(other => other.id === match.id) ? { learnMatches: [...matches, match].slice(-LEARN_MAX) } : {}) });
+    } finally { learning = false; }
+  }
   function publish(data) {
     latest = data;
+    noteRooms(data);
     decorate();
     notifyNewGood(data);
     renderPanel();
@@ -582,36 +656,29 @@
   // Verdict strip on each opponent room card, so the recommendation is visible without opening the popup.
   // It sits right under the room title (where GC Booster puts its "KDR Médio" line) and never changes the card's
   // layout rules; a card without a title gets an absolute overlay instead. Shadow root: the site's CSS can't reach it.
-  const TONES = { good: "#3ddc84", warn: "#f5b942", bad: "#ff5c5c", neutral: "#8a94a6", loading: "#8a94a6" };
-  const ICONS = { good: "✓", warn: "!", bad: "✕", neutral: "?", loading: "…" };
-  const VERDICT_CSS = `:host { all: initial; display: block; width: 100%; max-width: 100%; box-sizing: border-box; }
-    .s { display: grid; gap: 6px; box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 9px; border-radius: 8px;
-      background: linear-gradient(90deg, color-mix(in srgb, var(--c) 15%, #0d1118), rgba(13, 17, 24, .97) 65%);
-      border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); border-left: 4px solid var(--c);
-      font: 500 11px/1.35 system-ui, "Segoe UI", sans-serif; color: #c9d1dc; font-variant-numeric: tabular-nums; overflow: hidden; }
-    .v { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; min-width: 0; }
-    .v-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
-    .i { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
-      background: var(--c); color: #0d1118; font-weight: 900; font-size: 10px; }
-    .l { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c); font-weight: 800; font-size: 11px; letter-spacing: .03em; text-transform: uppercase; white-space: nowrap; }
-    .reason { color: #f5d48a; font-size: 11px; min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-    .bad .reason { -webkit-line-clamp: 3; }
-    .compact-map { display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; color: #9fc7f5; font-size: 10.5px; font-weight: 650; }
-    .loading .i { animation: p 1s ease-in-out infinite alternate; } @keyframes p { to { opacity: .35; } }
-    .f { display: flex; flex-wrap: wrap; gap: 4px; }
-    .f span { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 5px;
-      background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .08); white-space: nowrap; color: #eef2f7; font-weight: 700; }
-    .f small { color: #8a94a6; font-size: 9.5px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
-    .f em { font-style: normal; font-size: 10px; font-weight: 700; color: #8a94a6; }
-    .f .good em, .f .good.flat { color: #3ddc84; } .f .bad em, .f .bad.flat { color: #ff5c5c; }
-    .chance-block { display: flex; align-items: center; gap: 6px; flex: none; }
-    .ch { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
-    .ch small { flex: none; color: #8a94a6; font-size: 9.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
-    .ch .bar { position: relative; width: 44px; height: 5px; border-radius: 3px; background: #262e3b; overflow: hidden; }
-    .ch .bar i { display: block; height: 100%; border-radius: 3px; background: var(--k); }
-    .ch .bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: #0d1118; }
-    .ch b { flex: none; color: var(--k); font-size: 12px; font-weight: 800; }
-    .ch-note { color: #7a8699; font-size: 9.5px; font-style: italic; }`;
+  const TONES = { good: "#4ade80", warn: "#fbbf24", bad: "#ff7a6b", neutral: "#9aa7b5", loading: "#9aa7b5" };
+  // Three lines at most: verdict and win chance, why (only when there is something to say), the figures side by side.
+  const VERDICT_CSS = `:host { all: initial; display: block; width: 100%; max-width: 100%; box-sizing: border-box; container-type: inline-size; }
+    .s { display: grid; gap: 7px; box-sizing: border-box; width: 100%; min-width: 0; padding: 9px 10px; border-radius: 8px;
+      background: color-mix(in srgb, var(--c) 12%, #0f141b); font: 500 12px/1.3 system-ui, "Segoe UI", sans-serif; color: #eef2f6;
+      font-variant-numeric: tabular-nums; overflow: hidden; }
+    .v { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+    .l { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c); font-weight: 700; font-size: 14px; white-space: nowrap; }
+    .loading .l { animation: p 1s ease-in-out infinite alternate; } @keyframes p { to { opacity: .45; } }
+    @media (prefers-reduced-motion: reduce) { .loading .l { animation: none; } }
+    .reason { color: #cbd5df; min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .f { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 10px; }
+    .f:not(:has(> :nth-child(3))) { justify-content: flex-start; column-gap: 24px; }
+    @container (max-width: 240px) { .f { display: grid; grid-template-columns: 1fr 1fr; } }
+    .f span { display: grid; white-space: nowrap; font-size: 13px; font-weight: 700; }
+    .f small { color: #9aa7b5; font-size: 11px; font-weight: 500; }
+    .f em { font-style: normal; font-size: 12px; font-weight: 600; color: #9aa7b5; }
+    .f .good em { color: #4ade80; } .f .bad em { color: #ff7a6b; }
+    .chance-block { flex: none; }
+    .ch { display: flex; align-items: baseline; gap: 4px; }
+    .ch .bar { display: none; }
+    .ch b { color: var(--k); font-size: 14px; font-weight: 700; }
+    .ch small { color: #9aa7b5; font-size: 11px; }`;
   const painted = new Set();
   function unpaint(card) {
     card.querySelector("[data-gc-verdict]")?.remove();
@@ -636,42 +703,36 @@
     host.style.cssText = "position:absolute;top:4px;left:4px;right:4px;z-index:2;pointer-events:none";
     card.append(host);
   }
-  // The win chance bar (GC.winChance): green from 55%, red up to 45%; the tick marks 50%.
+  // The win chance bar (GC.winChance, only once the model has proven itself): green from 55%, red up to 45%.
   function chanceBar(chance) {
     const block = el("div", "chance-block");
     const row = el("span", "ch");
     const excluded = chance.accountAlertExcluded || chance.smurfOrTrapExcluded;
     row.style.setProperty("--k", excluded ? TONES.neutral : TONES[chance.tone]);
-    row.title = `${chance.accountAlertExcluded ? "Não considera alertas de conta. " : ""}${chance.smurfOrTrapExcluded ? "Não considera o risco de smurf/armadilha. " : ""}Estimativa de vitória da sua equipe: ${chance.value}%, baseada no nível GC${chance.withRating ? ", no rating GC" : ""}${chance.withStrength ? ", na nota de jogo do time" : ""}${chance.withKd ? ", no K/D ponderado" : ""}${chance.withMaps ? ", nos mapas" : ""}${chance.withPremade ? ", no premade" : ""}. ` +
-      `Estimativa experimental · ${chance.sampleCount || 0} partida${chance.sampleCount === 1 ? "" : "s"} neste modelo. ` +
-      `${chance.calibrated ? "Pesos reajustados com as suas partidas verificadas. " : "Os pesos se reajustam sozinhos após 15 partidas verificadas. "}Confira os Acertos do painel.`;
+    row.title = `Chance de vitória da sua equipe: ${chance.value}%. Em ${chance.tested} partidas de teste, o favorito venceu ${chance.accuracy}%.` +
+      `${chance.accountAlertExcluded ? " Não considera alertas de conta." : ""}${chance.smurfOrTrapExcluded ? " Não considera o risco de smurf ou armadilha." : ""}`;
     const bar = el("span", "bar");
     const fill = el("i");
     fill.style.width = `${chance.value}%`;
     bar.append(fill);
-    row.append(bar, el("b", "", `${chance.value}%`), el("small", "", excluded ? "só núm." : "vitória"));
+    row.append(bar, el("b", "", `${chance.value}%`), el("small", "", "vitória"));
     block.append(row);
-    if (chance.enriching) block.append(el("small", "ch-note", "atualizando…"));
     return block;
   }
-  function plainDelta(delta) {
-    if (!delta) return null;
-    if (delta.startsWith("±")) return "igual ao seu";
-    return `${delta} vs você`;
-  }
-  function compactMap(view) {
-    if (!view.plan) return null;
-    const line = el("div", "compact-map");
-    const best = view.plan.playOrder?.[0];
-    if (best) {
-      const label = best.edge > 0 ? "Jogar" : best.edge < 0 ? "Menos desfavorável" : "Mais equilibrado";
-      const pick = el("div", "", `${label}: ${best.map} ${best.edge > 0 ? "+" : best.edge < 0 ? "−" : "±"}${Math.abs(best.edge)}`);
-      pick.title = `${best.map}: nós ${best.ours.winRate}% em ${best.ours.matches} registros × eles ` +
-        (best.theirs ? `${best.theirs.winRate}% em ${best.theirs.matches} registros` : "sem registros");
-      line.append(pick);
+  // The map to play (our widest edge) and the one to veto (theirs), as two more figures of the room.
+  function mapFacts(plan) {
+    if (!plan) return [];
+    const best = plan.playOrder?.[0];
+    const avoid = plan.veto?.find(map => map !== best?.map);
+    const rates = entry => `${entry.map}: nós ${entry.ours.winRate}% em ${entry.ours.matches} partidas × eles ` +
+      (entry.theirs ? `${entry.theirs.winRate}% em ${entry.theirs.matches} partidas` : "nunca jogaram");
+    const facts = [];
+    if (best) facts.push({ label: best.edge > 0 ? "Jogue" : "Menos ruim", value: best.map, hint: rates(best) });
+    if (avoid) {
+      const entry = plan.playOrder.find(item => item.map === avoid);
+      facts.push({ label: "Vete", value: avoid, hint: entry ? rates(entry) : `${avoid}: eles têm vantagem neste mapa` });
     }
-    if (view.plan.theirBest) line.append(el("div", "", `Melhor deles: ${view.plan.theirBest.map} ${view.plan.theirBest.winRate}%`));
-    return line.children.length ? line : null;
+    return facts;
   }
   // view: the verdict plus the room's figures (GC.lobbyFacts) and map plan (GC.mapPlan).
   function paintCard(card, view, signature = JSON.stringify(view)) {
@@ -691,28 +752,25 @@
       const strip = el("div", `s ${view.tone}`);
       strip.style.setProperty("--c", color);
       const line = el("div", "v");
-      const left = el("div", "v-left");
-      left.append(el("span", "i", ICONS[view.tone]), el("span", "l", view.label));
-      line.append(left);
+      line.append(el("span", "l", view.label));
       if (view.chance) line.append(chanceBar(view.chance));
       strip.append(line);
-      if (view.notes.length) strip.append(el("div", "reason", view.notes[0]));
-      if (view.facts.length) {
+      if (view.notes.length) strip.append(el("div", "reason", view.notes[0].replace(/ \((?:critério|mínimo):[^)]*\)/g, ""))); // the limits stay in the player's tooltip
+      const figures = [...view.facts, ...mapFacts(view.plan)];
+      if (figures.length) {
         const facts = el("div", "f");
-        for (const fact of view.facts) {
-          // The gap carries the colour; a figure without one (accounts, form…) colours its value.
+        for (const fact of figures) {
+          // The gap carries the colour: green favours the user's team.
           const label = fact.key === "level" ? "Nível" : fact.label;
-          const chip = el("span", fact.delta ? fact.tone : `${fact.tone} flat`);
-          chip.title = fact.hint || `${label} da sala adversária comparado ao seu time`;
-          chip.append(el("small", "", label), fact.value);
-          const textDelta = plainDelta(fact.delta);
-          if (textDelta) chip.append(el("em", "", textDelta));
+          const chip = el("span", fact.tone || "");
+          chip.title = fact.hint || `${label} da sala adversária e a diferença para o seu time`;
+          const value = el("b", "", fact.value);
+          if (fact.delta) value.append(" ", el("em", "", fact.delta));
+          chip.append(el("small", "", label), value);
           facts.append(chip);
         }
         strip.append(facts);
       }
-      const map = compactMap(view);
-      if (map) strip.append(map);
       host.shadowRoot.replaceChildren(el("style", "", VERDICT_CSS), strip);
     }
     if (card.dataset.gcTone !== view.tone) card.dataset.gcTone = view.tone;
@@ -729,8 +787,7 @@
     return ranked;
   }
   function rankedFor(data) {
-    return GC.rankLobbies(data?.lobbies, data?.own, data?.chanceCalibration).map(({ lobby, verdict }) => ({ lobby,
-      verdict: { ...verdict, chance: verdict.chance ? { ...verdict.chance, sampleCount: data?.chanceSamples ?? 0 } : null } }));
+    return GC.rankLobbies(data?.lobbies, data?.own, data?.chanceModel);
   }
   // The user's team's best maps, for the panel and the popup.
   function ownMapsText(own) {
@@ -750,9 +807,8 @@
     if (!data || typeof data !== "object") return [];
     if (viewMemo.has(data)) return viewMemo.get(data);
     const views = verdictsFor(data).map(({ lobby, verdict }) => {
-      const enriching = lobby.players.some(player => player.steam?.pending);
       const view = verdict.tone === "loading" ? { ...verdict, notes: [], facts: [], plan: null }
-        : { ...verdict, chance: verdict.chance ? { ...verdict.chance, enriching } : null,
+        : { ...verdict,
           facts: GC.lobbyFacts(lobby).filter(fact => fact.key === "level" || fact.key === "kd"),
           plan: data.own ? GC.mapPlan(lobby) : null };
       return { lobby, view, signature: JSON.stringify(view) };
@@ -777,7 +833,9 @@
     for (const card of cards) {
       for (const slot of card.querySelectorAll("a.LobbyPlayerVertical[href]")) {
         const id = playerFrom(slot)?.id?.toLowerCase();
-        const level = slot.children[1];
+        // The K/D goes under the slot's own row that holds the level: in Modo Lite the badge sits inside another box,
+        // and a K/D placed there ran beside the level, widened the columns and cut off the fifth player.
+        const level = [...slot.children].find(child => child.querySelector?.(".LevelBadge") || child.matches?.(".LevelBadge")) || slot.children[1];
         if (!id || !level) continue;
         const player = known.get(id);
         const stats = player?.stats;
@@ -786,35 +844,42 @@
         const expectedKd = skill?.expected?.kd ?? 1.0;
         const value = kd === null ? "—" : kd.toFixed(2);
         const hue = kd === null ? null : Math.round(Math.max(0, Math.min(120, 60 - ((kd - expectedKd) / 0.35) * 60)));
-        const color = hue === null ? "#8a94a6" : `hsl(${hue} 92% 68%)`;
+        const color = hue === null ? "#9aa7b5" : `hsl(${hue} 80% 68%)`;
+        const mark = player ? GC.accountMark(player) : null;
         let host = slot.querySelector("[data-gc-player-kd]");
-        if (host?.dataset.gcPlayerKd === value && host.dataset.gcPlayerHue === String(hue)) continue;
+        if (host?.dataset.gcPlayerKd === value && host.dataset.gcPlayerHue === String(hue) && host.dataset.gcPlayerMark === (mark?.title ?? "")) continue;
         if (!host) {
           host = document.createElement("span");
           host.dataset.gcPlayerKd = "";
-          host.style.cssText = "display:block;flex:none;width:100%;text-align:center;pointer-events:none";
+          // contain: whatever is written here never widens the player's column (about 45 px on a small card).
+          host.style.cssText = "display:block;flex:none;width:100%;min-width:0;contain:inline-size;text-align:center;pointer-events:none";
           host.attachShadow({ mode: "open" });
           level.insertAdjacentElement("afterend", host);
         }
         host.dataset.gcPlayerKd = value;
         host.dataset.gcPlayerHue = String(hue);
+        host.dataset.gcPlayerMark = mark?.title ?? "";
         host.title = skill
           ? `K/D (${skill.kdPeriod}, ${skill.kdMatches} partidas): ${value} · típico do Nv ${skill.level ?? "?"}: ${expectedKd.toFixed(2)}`
           : `K/D médio dos dois últimos meses: ${value}${stats?.matches ? ` (${stats.matches} partidas)` : ""}`;
         const badge = el("span", "badge");
         badge.append(el("small", "", "K/D"), el("b", "", value));
-        host.shadowRoot.replaceChildren(el("style", "", `:host{all:initial;display:block;text-align:center;pointer-events:none}.badge{display:grid;place-items:center;box-sizing:border-box;width:calc(100% - 2px);margin:auto;padding:2px 1px;border:1px solid ${color};border-radius:4px;background:#111a25;box-shadow:0 0 ${kd !== null && kd >= 1.2 ? 8 : 4}px color-mix(in srgb,${color} 35%,transparent)}small{color:#aab4c3;font:700 7px/1 system-ui,sans-serif}b{color:${color};font:800 12px/1.1 system-ui,sans-serif;font-variant-numeric:tabular-nums}`), badge);
+        // Whose account the verdict warns about: new Steam account, few hours, ban or community flag.
+        if (mark) badge.append(el("span", `mark ${mark.tone}`, mark.text));
+        if (mark) host.title += ` · ${mark.title}`;
+        host.shadowRoot.replaceChildren(el("style", "", `:host{all:initial;display:block;text-align:center;pointer-events:none}.badge{display:block;margin:3px 0 1px}small{display:none}b{color:${color};font:700 13px/1.2 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.mark{display:block;width:fit-content;margin:3px auto 0;padding:1px 5px;border-radius:99px;background:#fbbf24;color:#1c1500;font:700 10px/1.3 system-ui,"Segoe UI",sans-serif;white-space:nowrap}.mark.bad{background:#ff7a6b;color:#250805}`), badge);
       }
     }
   }
   // The GC rewrites the cards' style attribute on its updates, which wiped inline styles. So cards only get data
   // markers (data-gc-tone, data-gc-hidden, data-gc-focus) and this page stylesheet draws the outline and hides rooms.
   const PAGE_CSS = [
-    `[data-gc-tone="good"] { outline: 2px solid #3ddc84 !important; outline-offset: -2px !important; box-shadow: 0 0 0 1px #3ddc84, 0 0 22px rgba(61, 220, 132, .24) !important; }`,
-    `[data-gc-tone="warn"] { outline: 2px solid #f5b942 !important; outline-offset: -2px !important; box-shadow: 0 0 0 1px rgba(245, 185, 66, .35) !important; }`,
-    `[data-gc-tone="bad"] { outline: 2px solid #ff5c5c !important; outline-offset: -2px !important; opacity: .82; }`,
-    `[data-gc-tone="neutral"] { outline: 2px solid #8a94a6 !important; outline-offset: -2px !important; }`,
-    `[data-gc-tone="loading"] { outline: 2px solid #8a94a6 !important; outline-offset: -2px !important; }`,
+    // Only a good room is outlined: with every card framed in yellow or red, none stood out.
+    `[data-gc-tone="good"] { outline: 2px solid #4ade80 !important; outline-offset: -2px !important; box-shadow: 0 0 22px rgba(74, 222, 128, .22) !important; }`,
+    // GC Booster's K/D badge repeats ours (same month) and sat on top of the verdict: one K/D per player.
+    '.LobbyPlayerVertical:has([data-gc-player-kd]:not([data-gc-player-kd="—"])) .gc-kdr-badge { display: none !important; }',
+    // Its "0.00" (no matches this month) says nothing and covered the verdict too.
+    '.LobbyPlayerVertical:has([data-gc-player-kd]) .gc-kdr-badge[data-kdr="0.00"] { display: none !important; }',
     "[data-gc-focus] { outline: 3px solid #51d88a !important; outline-offset: -2px !important; }",
     "[data-gc-hidden] { display: none !important; }"
   ].join("\n");
@@ -866,58 +931,61 @@
   let panelOpen = true;
   let panelHost = null;
   const PANEL_CSS = `:host { all: initial; }
-    .box { width: 320px; max-width: calc(100vw - 32px); background: #0f131b; border: 1px solid #2a3140; border-radius: 12px;
+    .box { width: 320px; max-width: calc(100vw - 32px); background: #0f141b; border: 1px solid #232c38; border-radius: 14px;
       box-shadow: 0 12px 32px rgba(0, 0, 0, .55); font: 12px/1.35 system-ui, "Segoe UI", sans-serif; color: #c9d1dc; overflow: hidden; }
     .box.folded { width: auto; min-width: 220px; }
     button { font: inherit; color: inherit; }
     button:focus-visible { outline: 2px solid #5aa9ff; outline-offset: -2px; }
-    .head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; background: none; border: 0; cursor: pointer; text-align: left; }
+    .head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 11px 12px; background: none; border: 0; cursor: pointer; text-align: left; }
     .head:hover { background: #141a24; }
-    .title { font-weight: 700; color: #fff; white-space: nowrap; }
-    .count { flex: none; min-width: 18px; padding: 1px 6px; border-radius: 9px; background: #3ddc84; color: #0d1118; font-weight: 800; font-size: 11px; text-align: center; }
+    .title { font-size: 14px; font-weight: 700; color: #eef2f6; white-space: nowrap; }
+    .count { flex: none; min-width: 18px; padding: 1px 6px; border-radius: 9px; background: #4ade80; color: #0d1118; font-weight: 800; font-size: 11px; text-align: center; }
     .count.zero { background: #394150; color: #c9d1dc; }
-    .sum { flex: 1; min-width: 0; color: #8a94a6; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sum { flex: 1; min-width: 0; color: #9aa7b5; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .chev { flex: none; color: #8a94a6; font-size: 12px; }
     .prog { height: 2px; background: #1f2633; }
-    .prog i { display: block; height: 100%; background: #3ddc84; transition: width .3s; }
-    .ours { display: flex; align-items: baseline; gap: 8px; padding: 7px 10px; border-top: 1px solid #1f2633; }
-    .ours b { flex: none; color: #5aa9ff; font-weight: 800; letter-spacing: .04em; font-size: 10px; }
-    .ours span { min-width: 0; color: #e8edf5; font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .prog i { display: block; height: 100%; background: #4ade80; transition: width .3s; }
+    .ours { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; border-top: 1px solid #1f2633; }
+    .ours b { flex: none; color: #9aa7b5; font-weight: 500; }
+    .ours span { min-width: 0; color: #eef2f6; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .list { max-height: 45vh; overflow: auto; border-top: 1px solid #1f2633; scrollbar-width: thin; }
-    .item { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 3px 8px; width: 100%; text-align: left; background: none; border: 0;
-      border-left: 3px solid var(--c); padding: 8px 10px; cursor: pointer; }
-    .item:hover { background: #161c27; }
-    .item + .item { border-top: 1px solid #1a202b; }
-    .item > :not(.dot) { grid-column: 2; }
-    .dot { grid-row: 1; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
-      background: var(--c); color: #0d1118; font-weight: 800; font-size: 10px; }
-    .name { display: flex; gap: 8px; min-width: 0; color: #e8edf5; font-weight: 600; }
+    .item { display: grid; gap: 4px; width: 100%; text-align: left; background: none; border: 0; padding: 10px 12px; cursor: pointer; }
+    .item:hover { background: #161d26; }
+    .item + .item { border-top: 1px solid #232c38; }
+    .name { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: #eef2f6; font-size: 13px; font-weight: 600; }
     .name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .name b { margin-left: auto; flex: none; color: var(--c); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
-    .facts { display: flex; flex-wrap: wrap; gap: 3px 10px; font-size: 11px; font-variant-numeric: tabular-nums; color: #aab4c3; }
-    .facts .good { color: #3ddc84; } .facts .bad { color: #ff5c5c; }
-    .why { color: #f5d48a; font-size: 11px; }
-    .map { color: #9fc7f5; font-size: 11px; }
+    .name b { margin-left: auto; flex: none; color: var(--c); font-size: 12px; font-weight: 700; }
+    .facts { display: flex; flex-wrap: wrap; gap: 2px 12px; font-variant-numeric: tabular-nums; color: #cbd5df; }
+    .facts .good { color: #4ade80; } .facts .bad { color: #ff7a6b; }
+    .why { color: #cbd5df; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .map { color: #9aa7b5; }
     .empty { margin: 0; padding: 10px; color: #8a94a6; border-top: 1px solid #1f2633; }
     .note { margin: 0; padding: 7px 10px; border-top: 1px solid #1f2633; border-left: 3px solid #f5b942; color: #f5d48a; font-size: 11px; }
-    .explain { margin: 0; padding: 6px 10px; border-top: 1px solid #1f2633; color: #aab4c3; font-size: 10px; }
-    .foot { display: flex; gap: 6px; padding: 7px 8px; border-top: 1px solid #1f2633; background: #0c1017; }
-    .opt { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 6px; border: 0; border-radius: 6px;
+    .team { max-height: 46vh; overflow: auto; scrollbar-width: thin; }
+    .box:has(+ .team:not(.folded)) .list { max-height: 24vh; }
+    .team .sum.alert { color: #ff7a6b; font-weight: 700; }
+    .mate { display: grid; gap: 4px; padding: 9px 12px 10px; border-top: 1px solid #232c38; border-left: 3px solid transparent; }
+    .mate.good { border-left-color: #4ade80; } .mate.warn { border-left-color: #fbbf24; } .mate.bad { border-left-color: #ff7a6b; }
+    .mate .name b { color: #9aa7b5; font-size: 11px; font-weight: 600; }
+    .line { display: grid; grid-template-columns: 54px 1fr; gap: 8px; color: #dbe3ec; }
+    .line small { color: #9aa7b5; font-size: 11px; line-height: 16px; }
+    .line .good { color: #4ade80; } .line .warn { color: #fbbf24; } .line .bad { color: #ff7a6b; font-weight: 600; }
+    .foot { display: flex; flex-wrap: wrap; gap: 2px 6px; padding: 7px 8px; border-top: 1px solid #1f2633; background: #0c1017; }
+    .opt { flex: 1 0 auto; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 6px; border: 0; border-radius: 6px;
       background: none; color: #aab4c3; font-size: 11px; cursor: pointer; white-space: nowrap; }
     .opt:hover { background: #161c27; color: #e8edf5; }
     .opt span { overflow: hidden; text-overflow: ellipsis; }
     .sw { position: relative; flex: none; width: 26px; height: 15px; border-radius: 8px; background: #394150; transition: background .15s; }
     .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; transition: transform .15s; }
-    .opt[aria-checked="true"] .sw { background: #3ddc84; }
+    .opt[aria-checked="true"] .sw { background: #4ade80; }
     .opt[aria-checked="true"] .sw::after { transform: translateX(11px); }
     .item .ch { margin: 1px 0; }
     .ch { display: flex; align-items: center; gap: 7px; font-variant-numeric: tabular-nums; }
-    .ch small { flex: none; color: #8a94a6; font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
+    .ch small { flex: none; color: #9aa7b5; font-size: 11px; }
     .ch .bar { position: relative; flex: 1; height: 6px; border-radius: 3px; background: #262e3b; overflow: hidden; }
     .ch .bar i { display: block; height: 100%; border-radius: 3px; background: var(--k); }
     .ch .bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: #0d1118; }
-    .ch b { flex: none; min-width: 30px; text-align: right; color: var(--k); font-weight: 800; }
-    .ch-note { display: block; color: #8a94a6; font-size: 9px; line-height: 1.25; }`;
+    .ch b { flex: none; min-width: 30px; text-align: right; color: var(--k); font-weight: 700; }`;
   function el(tag, className, text) {
     const item = document.createElement(tag);
     if (className) item.className = className;
@@ -925,7 +993,7 @@
     return item;
   }
   function savePrefs() {
-    chrome.storage?.local?.set?.({ onlyCompleteLobbies: onlyComplete, lobbyPanelOpen: panelOpen, notifyGoodLobby: notifyGood });
+    chrome.storage?.local?.set?.({ onlyCompleteLobbies: onlyComplete, lobbyPanelOpen: panelOpen, notifyGoodLobby: notifyGood, notifyJoined: joinAlert });
   }
   function option(text, ariaLabel, checked, onToggle) {
     const toggle = el("button", "opt");
@@ -939,13 +1007,13 @@
   }
   // A room's main figures in one short line: the gap to the user's team where there is one, else the value.
   // Accounts only show up when one has an alert; form and best player stay on the room strip.
-  const PANEL_FACTS = new Set(["level", "rating", "kd", "strength", "accounts", "history"]);
+  const PANEL_FACTS = new Set(["level", "kd", "strength", "accounts", "history"]);
   function factLine(lobby) {
     const facts = GC.lobbyFacts(lobby).filter(fact => PANEL_FACTS.has(fact.key) && (fact.key !== "accounts" || fact.tone === "bad"));
     if (!facts.length) return null;
     const line = el("span", "facts");
     for (const fact of facts) {
-      const item = el("span", fact.tone, fact.key === "strength" ? `${fact.label} ${fact.value}${fact.delta ? ` (${fact.delta})` : ""}` : `${fact.label} ${fact.delta ?? fact.value}`);
+      const item = el("span", fact.tone, `${fact.key === "level" ? "Nível" : fact.key === "strength" ? "Nota" : fact.label} ${fact.delta ?? fact.value}`);
       item.title = fact.hint || fact.label;
       line.append(item);
     }
@@ -972,12 +1040,128 @@
     notified ||= new Set();
     for (const { lobby } of good) notified.add(lobby.roomId);
   }
+  // "Nossa lobby": who is in the user's room with them. It opens by itself when someone joins, showing only who came
+  // in, and folds 30 s after that player is checked; someone with a ban or a negative mark stays until it is folded.
+  // team: the others in the room now; teamView: "folded" | "new" (only who came in) | "all" (opened by the user).
+  const JOIN_SHOWN = 30_000;
+  const REJOIN_QUIET = 5 * 60_000;
+  const TEAM_KEY = "gc-analyzer-team";
+  let team = [];
+  let teamView = "folded";
+  let joinAlert = true;
+  let seenTeam = null;
+  const arrivals = new Set();
+  const announced = new Map();
+  function teamPlayers(rooms) {
+    const me = selfId();
+    // The room the user is in lists its players one per row (.LobbyPlayerHorizontal, as GC Booster reads it).
+    const rows = [...document.querySelectorAll(".LobbyPlayerHorizontal")].map(row => playersIn(row)[0]).filter(Boolean);
+    const players = rows.length ? [...new Map(rows.map(player => [player.id.toLowerCase(), player])).values()]
+      : rooms.find(room => room.roomId.startsWith("card:") && (me ? room.players.some(player => player.id.toLowerCase() === me) : room.mine))?.players;
+    return players && players.length <= 5 ? players.filter(player => player.id.toLowerCase() !== me) : null;
+  }
+  // The user's own thumbs up / down on that player, which the GC draws in the room.
+  function annotationOf(id) {
+    const row = [`player-trigger-wrapper-${id}`, `player-trigger-${id}`].map(name => document.getElementById(name)).find(Boolean)
+      ?.closest(".LobbyPlayerHorizontal, .LobbyPlayerVertical");
+    return row?.querySelector(".PlayerAnnotations--negative") ? "negative" : row?.querySelector(".PlayerAnnotations--positive") ? "positive" : null;
+  }
+  function reportFor(player) {
+    const id = player.id.toLowerCase();
+    const data = known.get(id);
+    return GC.teammateReport(data ? { ...data, level: player.level ?? data.level } : player,
+      { annotation: annotationOf(id), together: GC.togetherHistory(known.get(selfId()), data?.gcId ?? id, rosters) });
+  }
+  function watchTeam(rooms) {
+    const players = teamPlayers(rooms);
+    if (!players) {
+      if (!team.length) return;
+      team = [];
+      arrivals.clear();
+      teamView = "folded";
+      renderPanel();
+      return;
+    }
+    const ids = players.map(player => player.id.toLowerCase());
+    // Kept for the tab, so F5 doesn't announce again who was already there.
+    if (!seenTeam) try { seenTeam = new Set(JSON.parse(sessionStorage.getItem(TEAM_KEY) || "[]")); } catch { seenTeam = new Set(); }
+    const joined = players.filter(player => !seenTeam.has(player.id.toLowerCase()) &&
+      !(Date.now() - announced.get(player.id.toLowerCase()) < REJOIN_QUIET));
+    const changed = ids.join(",") !== team.map(player => player.id.toLowerCase()).join(",");
+    seenTeam = new Set(ids);
+    try { sessionStorage.setItem(TEAM_KEY, JSON.stringify(ids)); } catch { /* only F5 would announce again */ }
+    team = players;
+    for (const id of arrivals) if (!ids.includes(id)) arrivals.delete(id);
+    if (!arrivals.size && teamView === "new") teamView = "folded";
+    for (const player of joined) announce(player);
+    if (changed) renderPanel();
+  }
+  async function announce(player) {
+    const id = player.id.toLowerCase();
+    announced.set(id, Date.now());
+    if (joinAlert) {
+      arrivals.add(id);
+      if (teamView === "folded") teamView = "new";
+    }
+    // Asked for here too, because the page isn't analyzed while the tab is hidden, which is when this matters most.
+    await analyzePlayer(player, GC.monthKeys(), 4);
+    const limit = Date.now() + 20_000;
+    while (steamLookups.has(id) && Date.now() < limit) await new Promise(resolve => setTimeout(resolve, 500));
+    renderPanel();
+    if (!joinAlert || !arrivals.has(id)) return;
+    const report = reportFor(player);
+    if (document.hidden || document.hasFocus?.() === false) {
+      chrome.runtime.sendMessage({ type: "NOTIFY", roomId: `join:${id}`, title: `${player.name} entrou na sua lobby`,
+        message: [report.game.text, report.account.text, report.past?.text].filter(Boolean).join(" · ") }, () => { void chrome.runtime.lastError; });
+    }
+    if (report.alert) return;
+    setTimeout(() => {
+      arrivals.delete(id);
+      if (!arrivals.size && teamView === "new") teamView = "folded";
+      renderPanel();
+    }, JOIN_SHOWN);
+  }
+  function teamBox() {
+    if (!team.length) return null;
+    const reports = team.map(player => ({ player, id: player.id.toLowerCase(), report: reportFor(player) }));
+    reports.sort((a, b) => Number(b.report.alert) - Number(a.report.alert));
+    const alerts = reports.filter(({ report }) => report.alert).length;
+    const open = teamView !== "folded";
+    const box = el("section", open ? "box team" : "box team folded");
+    box.setAttribute("aria-label", "Jogadores da nossa lobby");
+    const head = el("button", "head");
+    head.setAttribute("aria-expanded", String(open));
+    head.setAttribute("aria-label", teamView === "all" ? "Recolher nossa lobby" : "Mostrar todos da nossa lobby");
+    head.addEventListener("click", () => {
+      teamView = teamView === "all" ? "folded" : "all";
+      if (teamView === "folded") arrivals.clear();
+      renderPanel();
+    });
+    head.append(el("span", "title", "Nossa lobby"), el("span", alerts ? "sum alert" : "sum", alerts ? `${alerts} com alerta` : `${team.length + 1}/5`),
+      el("span", "chev", open ? "▾" : "▴"));
+    box.append(head);
+    for (const { player, id, report } of open ? reports.filter(({ id }) => teamView === "all" || arrivals.has(id)) : []) {
+      const item = el("div", `mate ${report.tone}`);
+      const name = el("div", "name");
+      name.append(el("span", "", player.name));
+      if (arrivals.has(id)) name.append(el("b", "", "entrou agora"));
+      item.append(name);
+      for (const [label, line] of [["Jogo", report.game], ["Conta", report.account], ["Com você", report.past]]) {
+        if (!line) continue;
+        const row = el("div", "line");
+        row.append(el("small", "", label), el("span", line.tone, line.text));
+        item.append(row);
+      }
+      box.append(item);
+    }
+    return box;
+  }
   function renderPanel() {
     if (!document.body || typeof MutationObserver === "undefined") return;
     if (!panelHost?.isConnected) {
       panelHost = document.createElement("div");
       panelHost.id = "gc-analyzer-panel";
-      panelHost.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483646";
+      panelHost.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483646;display:flex;flex-direction:column-reverse;align-items:flex-end;gap:8px";
       panelHost.attachShadow({ mode: "open" });
       document.body.append(panelHost);
     }
@@ -1015,11 +1199,8 @@
       if (ownMaps) {
         const ours = el("div", "ours");
         ours.title = `${ownMaps}\nVitórias por mapa somando o histórico de cada jogador da sua lobby`;
-        ours.append(el("b", "", "NOSSOS MAPAS"), el("span", "", ownMaps));
+        ours.append(el("b", "", "Nossos mapas"), el("span", "", ownMaps));
         box.append(ours);
-      }
-      if (rooms.some(({ lobby }) => Number.isFinite(lobby.summary?.strength))) {
-        box.append(el("p", "explain", "Nota do time (0–100) = média das notas de jogo (K/D mensal 1,00 = médio = 50). O número entre parênteses é a diferença para sua equipe."));
       }
       if (!rooms.length) box.append(el("p", "empty", latest ? "Nenhuma lobby completa na página." : "Procurando lobbies…"));
       else {
@@ -1030,12 +1211,14 @@
           item.title = [lobby.title, verdict.label, ...verdict.reasons, ...verdict.maps].join(" · ");
           const name = el("span", "name");
           name.append(el("span", "", lobby.title), el("b", "", verdict.label));
-          item.append(el("span", "dot", ICONS[verdict.tone]), name);
+          item.append(name);
           if (verdict.chance) item.append(chanceBar(verdict.chance));
           const facts = verdict.tone === "loading" ? null : factLine(lobby);
           if (facts) item.append(facts);
           if (verdict.notes?.length) item.append(el("span", "why", verdict.notes.join(" · ")));
-          if (verdict.maps.length) item.append(el("span", "map", verdict.maps.join(" · ")));
+          // The full map order is in the tooltip and the popup.
+          const maps = verdict.tone === "loading" || !latest?.own ? [] : mapFacts(GC.mapPlan(lobby));
+          if (maps.length) item.append(el("span", "map", maps.map(fact => `${fact.label} ${fact.value}`).join(" · ")));
           item.addEventListener("click", () => focusLobby(lobby));
           list.append(item);
         }
@@ -1051,10 +1234,15 @@
         option("Avisar sala boa", "Notificar quando aparecer uma sala boa para desafiar", notifyGood, () => {
           notifyGood = !notifyGood;
           savePrefs();
+        }),
+        option("Avisar quem entra", "Mostrar quem entrou na sua lobby, com jogo, bans e conta", joinAlert, () => {
+          joinAlert = !joinAlert;
+          savePrefs();
         }));
       box.append(foot);
     }
-    panelHost.shadowRoot.replaceChildren(el("style", "", PANEL_CSS), box);
+    const mates = teamBox();
+    panelHost.shadowRoot.replaceChildren(el("style", "", PANEL_CSS), box, ...(mates ? [mates] : []));
   }
 
   // Queues every player of the analyzable rooms and repaints as they finish. The rooms can change meanwhile: the
@@ -1070,6 +1258,7 @@
   }
   function refresh(force = false) {
     const { rooms, lobbies, signature } = snapshot();
+    watchTeam(rooms);
     // Unchanged rooms are analyzed again once the data is 10 minutes old; a hidden tab waits until it's shown.
     if (!force && signature === latestSignature && Date.now() - latestRun < RECENT_TTL && !retryDue(lobbies)) return;
     if (!force && document.hidden) return;
@@ -1376,23 +1565,22 @@
     document.addEventListener?.("focusout", onLeave, true);
     document.addEventListener?.("keydown", event => { if (event.key === "Escape") hideTip(); }, true);
     globalThis.addEventListener?.("scroll", hideTip, true);
-    // Every minute: refresh (a no-op while the data is fresh) and the panel's "há X min".
-    setInterval(() => { refresh(); renderPanel(); }, 60_000);
+    // Every minute: refresh (a no-op while the data is fresh), the panel's "há X min" and one step of learning.
+    setInterval(() => { refresh(); renderPanel(); learn().catch(() => {}); }, 60_000);
     document.addEventListener?.("visibilitychange", () => { if (!document.hidden) refresh(); });
     chrome.storage?.onChanged?.addListener((changes, area) => {
-      if (area !== "local" || !changes.verdictResults) return;
-      calibration = GC.chanceCalibration(changes.verdictResults.newValue);
-      chanceSamples = calibration.count;
+      if (area !== "local" || !changes.learnMatches) return;
+      chanceModel = GC.chanceModel(changes.learnMatches.newValue);
       scheduleRepublish();
     });
-    const stored = chrome.storage?.local?.get?.(["ownLobbyId", "ownLobbyPlayers", "onlyCompleteLobbies", "lobbyPanelOpen", "notifyGoodLobby", "verdictResults"]);
+    const stored = chrome.storage?.local?.get?.(["ownLobbyId", "ownLobbyPlayers", "onlyCompleteLobbies", "lobbyPanelOpen", "notifyGoodLobby", "notifyJoined", "learnMatches"]);
     if (stored?.then) stored.then(value => {
       chosenRoomId = value.ownLobbyId || null;
       onlyComplete = value.onlyCompleteLobbies === true;
       panelOpen = value.lobbyPanelOpen !== false;
       notifyGood = value.notifyGoodLobby === true;
-      calibration = GC.chanceCalibration(value.verdictResults);
-      chanceSamples = calibration.count;
+      joinAlert = value.notifyJoined !== false;
+      chanceModel = GC.chanceModel(value.learnMatches);
       detectedOwnId = null;
       manualPlayers = Array.isArray(value.ownLobbyPlayers) ? value.ownLobbyPlayers.filter(player =>
         typeof player?.id === "string" && /^[\w-]+$/.test(player.id)).slice(0, 10) : [];

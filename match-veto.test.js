@@ -47,8 +47,8 @@ const states = { de_dust2: "bannable", de_nuke: "pre_vetoed", de_inferno: "banna
 
 test("veto: a pick stays open until it is vetoed; vetoed and pre-vetoed maps leave the list", () => {
   const app = setup({ states, picks: { de_dust2: "Caio", de_cache: "Ana" } });
-  assert.match(app.text(), /Vetar: Dust2/);
-  assert.match(app.text(), /Nós 32% \(37\) × eles 44% \(32\)/);
+  assert.match(app.text(), /Vete este mapa\s+Dust2 /);
+  assert.match(app.text(), /32% Nós · 37 partidas\s+44% Eles · 32 partidas/);
   assert.match(app.text(), /pick deles/);
   assert.match(app.text(), /pick nosso/);
   assert.match(app.text(), /Cbble/);
@@ -58,28 +58,28 @@ test("veto: a pick stays open until it is vetoed; vetoed and pre-vetoed maps lea
   app.cards.de_dust2.set("banned");
   app.update();
   assert.doesNotMatch(app.text(), /Cache|Dust2/);
-  assert.match(app.text(), /Vetar: Ancient/);
+  assert.match(app.text(), /Vete este mapa\s+Ancient /);
 });
 test("veto: says whose turn it is, and shows the chosen map at the end", () => {
   const app = setup({ states });
   app.setTurn(100);
   app.update();
-  assert.match(app.text(), /Vez do seu time vetar/);
+  assert.match(app.text(), /Sua vez/);
   app.setTurn(1800);
   app.update();
-  assert.match(app.text(), /Vez do adversário vetar/);
+  assert.match(app.text(), /Vez deles.*Vete na sua vez/);
   for (const [map, card] of Object.entries(app.cards)) card.set(map === "de_inferno" ? "picked" : "banned");
   app.update();
-  assert.match(app.text(), /Mapa escolhido: Inferno/);
-  assert.match(app.text(), /Nós 57% \(134\) × eles 54% \(48\)/);
-  assert.doesNotMatch(app.text(), /Vetar:/);
+  assert.match(app.text(), /Mapa escolhido\s+Inferno/);
+  assert.match(app.text(), /57% Nós · 134 partidas\s+54% Eles · 48 partidas/);
+  assert.doesNotMatch(app.text(), /Vete/);
 });
 test("veto: the user's side flips the comparison; without it the user picks a colour", () => {
-  assert.match(setup({ states, ownSide: "right" }).text(), /Vetar: Inferno/);
+  assert.match(setup({ states, ownSide: "right" }).text(), /Vete este mapa\s+Inferno /);
   const app = setup({ states, ownSide: null });
   assert.match(app.text(), /Selecione a cor do seu time/);
   app.host.shadowRoot.children[1].children.at(-1).children[0].onClick();
-  assert.match(app.text(), /Vetar: Dust2/);
+  assert.match(app.text(), /Vete este mapa\s+Dust2 /);
 });
 test("veto: no recommendation until the histories are in; hiding is remembered", () => {
   const app = setup({ states });
@@ -90,8 +90,8 @@ test("veto: no recommendation until the histories are in; hiding is remembered",
   assert.match(app.text(), /Lendo o histórico de mapas \(3\/4\)/);
   app.view.right[0].maps = maps;
   app.update();
-  assert.match(app.text(), /Vetar: Dust2/);
+  assert.match(app.text(), /Vete este mapa\s+Dust2 /);
   app.host.shadowRoot.children[1].children[0].children[1].onClick();
-  assert.equal(app.host.shadowRoot.children[1].textContent, "Mostrar análise do veto");
+  assert.equal(app.host.shadowRoot.children[1].textContent, "Mostrar veto");
   assert.equal(app.saved.get("gc-analyzer-veto-hidden"), "1");
 });

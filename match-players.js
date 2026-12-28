@@ -5,8 +5,38 @@
   const GC = globalThis.GCAnalyzer;
   const HOST_ID = "gc-analyzer-match-players";
   const PLAYER_SELECTOR = 'a[href*="/player/"], a[href*="/jogador/"], img[src*="/avatar/"], [data-player-id], [data-playerid], [data-gcid]';
-  const STYLE = `:host{all:initial;color-scheme:dark}.box{box-sizing:border-box;width:min(365px,calc(100vw - 24px));max-height:57vh;overflow:auto;padding:14px;border:1px solid #46566d;border-top:3px solid #8d56f4;border-radius:12px;background:linear-gradient(160deg,#182334,#0c1320);color:#edf3fb;box-shadow:0 16px 38px #000b;font:13px/1.45 system-ui,"Segoe UI",sans-serif}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.title{font-size:15px;font-weight:800}.collapse,.mini{border:1px solid #52617a;border-radius:7px;background:#26344a;color:#f5f8ff;font:600 12px system-ui;cursor:pointer}.collapse{padding:5px 9px}.mini{padding:9px 13px;box-shadow:0 8px 24px #000a}.collapse:hover,.mini:hover{background:#344561}.hint{margin:7px 0 0;color:#aebdd0;font-size:11px}.team{margin-top:12px;padding:10px;border:1px solid #334257;border-left:3px solid #8d56f4;border-radius:8px;background:#141e2d}.team.right{border-left-color:#ff8b45}.team-name{font-size:13px;font-weight:800}.team-name.left{color:#be9dff}.team-name.right{color:#ffae7b}.summary{color:#d3ddeb;font-size:11px;margin:4px 0 9px}.player{display:grid;grid-template-columns:minmax(0,1fr) 45px 47px;gap:7px;padding:5px 6px;border-top:1px solid #2b384a;font-variant-numeric:tabular-nums}.player:nth-child(even){background:#1b293a}.player span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.player span:not(:first-child){text-align:right;font-weight:650}.player.head{color:#9cacc0;font-size:10px;text-transform:uppercase;letter-spacing:.03em}.player.head span:not(:first-child){font-weight:600}`;
-  const PLAYER_STYLE = `.player-open{min-width:0;padding:0;border:0;background:none;color:#e4ecfa;text-align:left;font:600 11px system-ui;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.player-open:hover,.player-open:focus-visible{color:#cfb6ff;text-decoration:underline}.player-open:focus-visible{outline:2px solid #cfb6ff;outline-offset:2px}.box{max-height:min(65vh,680px)}@media(max-width:700px){.box{max-height:52vh}}`;
+  // Same look as the veto panel. K/D: gold from 1.15, dimmed under 0.90.
+  const STYLE = `
+    :host { all: initial; color-scheme: dark; }
+    * { box-sizing: border-box; }
+    .box { width: min(250px, calc(100vw - 24px)); max-height: min(65vh, 680px); overflow: auto; padding: 14px; border: 1px solid #232c38;
+      border-radius: 14px; background: #0f141b; color: #eef2f6; box-shadow: 0 18px 40px #000b, 0 2px 6px #0006;
+      font: 13px/1.35 system-ui, "Segoe UI", Arial, sans-serif; font-variant-numeric: tabular-nums; }
+    button { font: 600 12px system-ui, "Segoe UI", Arial, sans-serif; color: #eef2f6; cursor: pointer; }
+    button:focus-visible { outline: 2px solid #fbbf24; outline-offset: 2px; }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .title { font-size: 14px; font-weight: 800; }
+    .collapse { padding: 4px 6px; border: 0; background: none; color: #9aa7b5; }
+    .collapse:hover { color: #eef2f6; }
+    .mini { padding: 9px 14px; border: 1px solid #232c38; border-radius: 99px; background: #0f141b; box-shadow: 0 8px 24px #000a; }
+    .mini:hover { background: #1d2631; }
+    .hint { margin: 6px 0 0; color: #9aa7b5; font-size: 12px; }
+    .team { margin-top: 14px; }
+    .team-name { font-size: 13px; font-weight: 800; }
+    .team-name.left { color: #be9dff; }
+    .team-name.right { color: #ffae7b; }
+    .summary { color: #cbd5df; font-size: 12px; }
+    .player { display: grid; grid-template-columns: minmax(0, 1fr) 40px 40px; align-items: center; gap: 6px; min-height: 26px; border-top: 1px solid #232c38; }
+    .player span:not(:first-child) { text-align: right; }
+    .player.head { min-height: 22px; border: 0; color: #9aa7b5; font-size: 11px; }
+    .player-open { min-width: 0; padding: 0; border: 0; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .player-open:hover { text-decoration: underline; }
+    .kd { font-weight: 700; }
+    .kd.high { color: #f5b301; }
+    .kd.low { color: #9aa7b5; }
+    @media (max-width: 700px) { .box { max-height: 52vh; } }
+    @media (min-width: 2200px) { .box { zoom: 1.2; } }
+  `;
   const stats = new Map();
   const details = new Map();
   let host;
@@ -69,7 +99,10 @@
     stats.set(id, { pending: true });
     try {
       const cached = (await request("HISTORY_GET", { playerId: id })).player;
-      if (cached) details.set(id, cached);
+      if (cached) {
+        cached.level = cached.card?.level ?? cached.level; // snapshots from before v1.24 kept the first level seen
+        details.set(id, cached);
+      }
       if (cached?.stats && Date.now() - (cached.lastMatchCheckedAt || 0) < 10 * 60_000) {
         stats.set(id, { name: cached.name, level: cached.level, kd: cached.stats.kd, matches: cached.stats.matches,
           kills: cached.stats.kills, deaths: cached.stats.deaths });
@@ -103,6 +136,11 @@
     host.style.cssText = "position:fixed;left:clamp(12px,11vw,215px);top:88px;z-index:2147483645;pointer-events:auto";
     host.attachShadow({ mode: "open" });
     document.body.append(host);
+  }
+  // Beside the left column, never over it.
+  function place() {
+    const column = document.querySelector?.(".PlayerListCard--left")?.getBoundingClientRect();
+    if (column?.width) host.style.left = `${Math.round(column.right + 12)}px`;
   }
   function item(tag, className, value) {
     const node = document.createElement(tag);
@@ -153,7 +191,9 @@
     const totalDeaths = withKd.reduce((sum, value) => sum + (value.deaths || 0), 0);
     const teamKd = withKd.length && withKd.every(value => Number.isFinite(value.kills) && Number.isFinite(value.deaths))
       ? (totalDeaths ? totalKills / totalDeaths : totalKills).toFixed(2) : "—";
-    section.append(item("div", "summary", `Nível GC ${levels.length ? average(levels) : "—"} (${levels.length}/${players.length}) · K/D agregado ${teamKd} (${withKd.length}/${players.length})`));
+    // How many players are in a figure shows only when somebody is missing.
+    const of = count => count < players.length ? ` (${count}/${players.length})` : "";
+    section.append(item("div", "summary", `Nível ${levels.length ? average(levels) : "—"}${of(levels.length)} · K/D ${teamKd}${of(withKd.length)}`));
     const head = item("div", "player head");
     head.append(item("span", "", "Jogador"), item("span", "", "Nível"), item("span", "", "K/D"));
     section.append(head);
@@ -165,9 +205,10 @@
       open.title = `Mostrar análise de ${open.textContent}`;
       open.setAttribute("aria-label", open.title);
       open.addEventListener("click", () => showOverlay(player));
+      const kd = Number.isFinite(data?.kd) && data.matches > 0 ? data.kd : null;
       row.append(open,
         item("span", "", Number.isFinite(data?.level) ? data.level : "—"),
-        item("span", "", Number.isFinite(data?.kd) && data.matches > 0 ? data.kd.toFixed(2) : "—"));
+        item("span", `kd${kd >= 1.15 ? " high" : kd === null || kd < 0.9 ? " low" : ""}`, kd === null ? "—" : kd.toFixed(2)));
       const skill = details.get(player.id) && GC?.skillScore ? GC.skillScore(details.get(player.id)) : null;
       if (data?.error) row.title = "Dados da GC indisponíveis";
       else if (data?.pending) row.title = "Consultando dados da GC";
@@ -185,7 +226,7 @@
       if (selected) renderOverlay(selected); else hideOverlay();
     }
     const view = JSON.stringify([hidden, teams, [...stats]]);
-    if (view === lastView && host?.isConnected) return;
+    if (view === lastView && host?.isConnected) { place(); return; }
     lastView = view;
     ensureHost();
     const toggle = item("button", hidden ? "mini" : "collapse", hidden ? "Mostrar jogadores" : "Ocultar");
@@ -198,17 +239,19 @@
       render();
     });
     if (hidden) {
-      host.shadowRoot.replaceChildren(item("style", "", STYLE + PLAYER_STYLE), toggle);
+      host.shadowRoot.replaceChildren(item("style", "", STYLE), toggle);
+      place();
       return;
     }
     const box = item("section", "box");
     box.setAttribute("aria-label", "Jogadores da partida");
     const head = item("div", "panel-head");
-    head.append(item("div", "title", "Jogadores da partida"), toggle);
+    head.append(item("div", "title", "Jogadores"), toggle);
+    head.title = "Nível GC e K/D dos dois meses de calendário. — indica dado indisponível.";
     box.append(head,
-      item("p", "hint", "Nível GC e K/D dos dois meses de calendário. — indica dado indisponível."),
       teamBox("left", teams.left), teamBox("right", teams.right));
-    host.shadowRoot.replaceChildren(item("style", "", STYLE + PLAYER_STYLE), box);
+    host.shadowRoot.replaceChildren(item("style", "", STYLE), box);
+    place();
     for (const player of [...teams.left, ...teams.right]) void loadPlayer(player.id);
   }
   function schedule() { clearTimeout(timer); timer = setTimeout(render, 200); }
@@ -217,5 +260,6 @@
     schedule();
   }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   globalThis.GCMatch?.onChange(schedule);
+  globalThis.addEventListener?.("resize", schedule);
   render();
 })();

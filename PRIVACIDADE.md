@@ -22,7 +22,7 @@ Ao clicar em um link de perfil externo ou em **Entrar** em um servidor, o navega
 
 ## Armazenamento e prazo
 
-As chaves, equipe escolhida, preferências, resultados de partidas e histórico de jogadores ficam no armazenamento local da extensão no navegador. Não há conta nem servidor próprio do desenvolvedor para receber esses dados. Dados de jogadores não vistos por 30 dias e registros temporários de confrontos são apagados automaticamente; os resultados de acertos são limitados às últimas 300 partidas. As chaves e preferências permanecem até o usuário alterá-las ou remover os dados da extensão. O usuário pode apagar todos os dados removendo a extensão ou limpando seus dados no Chrome.
+As chaves, equipe escolhida, preferências, resultados de partidas e histórico de jogadores ficam no armazenamento local da extensão no navegador. Não há conta nem servidor próprio do desenvolvedor para receber esses dados. Dados de jogadores não vistos por 30 dias e registros temporários de confrontos são apagados automaticamente; os resultados de acertos são limitados às últimas 300 partidas. Para a chance de vitória, a extensão também consulta na GC o placar e os jogadores de até 15 partidas do lobby por dia e guarda só no navegador o resultado e a diferença entre os times (últimas 1.500 partidas); a composição das salas vistas fica guardada por até 12 horas e é apagada quando a extensão volta a ser usada no lobby. As chaves e preferências permanecem até o usuário alterá-las ou remover os dados da extensão. O usuário pode apagar todos os dados removendo a extensão ou limpando seus dados no Chrome.
 
 ## Uso e proteção
 

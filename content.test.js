@@ -18,6 +18,9 @@ function setup(playerCount, auto = false, selfHref = null, prefs = {}, defer = f
   let panel;
   let mutationCallback;
   const timers = [];
+  const minutes = [];
+  const paths = [];
+  const notices = [];
   let visiblePlayers = playerCount;
   let failures = 0;
   const players = Array.from({ length: Math.max(playerCount, 5) }, (_, i) => ({
@@ -73,9 +76,10 @@ function setup(playerCount, auto = false, selfHref = null, prefs = {}, defer = f
       getManifest() { return { version: "0.4.0" }; },
       sendMessage(message, callback) {
         if (message.type === "LOBBIES_UPDATED") { callback?.(); return; }
+        if (message.type === "NOTIFY") { notices.push(message); callback?.({ sent: true }); return; }
         if (message.type === "GC_HEALTH") { callback({ apiStatus: 200 }); return; }
         if (message.type === "STEAM_HEALTH") { callback({ steamKeyConfigured: true, steamApiStatus: 200 }); return; }
-        if (message.type === "STEAM_CHECK") { callback({ hours: 1500, ageDays: 800, hoursOk: true, ageOk: true }); return; }
+        if (message.type === "STEAM_CHECK") { callback(page.steam || { hours: 1500, ageDays: 800, hoursOk: true, ageOk: true }); return; }
         if (message.type === "CSWATCH_CHECK") { callback({ v: 2, score: 96, risk: "low", flagged: false, parts: { account_legitimacy: 85 }, factors: [] }); return; }
         if (message.type === "LEETIFY_CHECK") { callback({ v: 1, missing: true }); return; }
         if (message.type === "CSREP_CHECK") { callback(csrepKey ? { trust: 87, vacBan: false, gameBan: false, faceitBan: false } : { unavailable: true, reason: "Chave API CSRep não configurada" }); return; }
@@ -84,6 +88,8 @@ function setup(playerCount, auto = false, selfHref = null, prefs = {}, defer = f
         assert.equal(message.type, "GC_FETCH");
         if (failures > 0) { failures--; callback({ error: "A GC limitou as consultas (429).", retryIn: 1000 }); return; }
         apiCalls++;
+        paths.push(message.path);
+        if (page.board && message.path.startsWith("/lobby/partida/")) { callback({ body: page.board }); return; }
         if (defer) {
           const reply = callback;
           callback = value => setImmediate(() => reply(value));
@@ -114,11 +120,11 @@ function setup(playerCount, auto = false, selfHref = null, prefs = {}, defer = f
         } });
       }
     },
-    storage: { local: { async get() { return { csrepApiKey: csrepKey, ...prefs }; }, async set() {} } }
+    storage: { local: { async get() { return { csrepApiKey: csrepKey, ...prefs }; }, async set(value) { if (page.store) Object.assign(prefs, value); } } }
   };
   const context = {
     GCAnalyzer, chrome, document, location: { href: "https://gamersclub.com.br/lobby", origin: "https://gamersclub.com.br", hostname: "gamersclub.com.br", pathname: "/lobby" },
-    URL, setTimeout(fn) { timers.push(fn); }, setInterval() {}, clearTimeout() {},
+    URL, setTimeout(fn) { timers.push(fn); }, setInterval(fn, ms) { if (ms === 60_000) minutes.push(fn); }, clearTimeout() {},
     getComputedStyle: () => ({ display: "block", overflow: "visible" }),
     fetch: async () => ({ status: 200, url: "https://gamersclub.com.br/lobby" })
   };
@@ -127,7 +133,7 @@ function setup(playerCount, auto = false, selfHref = null, prefs = {}, defer = f
   function send(message) {
     return new Promise(resolve => listener(message, {}, resolve));
   }
-  return { send, card, newHeader, players, history, getApiCalls: () => apiCalls, getPanel: () => panel,
+  return { send, card, newHeader, paths, notices, document, minute() { for (const fn of minutes) fn(); }, players, history, getApiCalls: () => apiCalls, getPanel: () => panel,
     setCsrepKey(key) { csrepKey = key; },
     setPlayerCount(count) { visiblePlayers = count; mutationCallback?.(); },
     failNext(count) { failures = count; },
@@ -199,17 +205,21 @@ test("higher player K/D is larger and turns red", async () => {
   app.flushTimers();
   const badge = app.players[0].children.find(child => child.dataset?.gcPlayerKd != null);
   assert.equal(badge.shadowRoot.children[1].children[1].textContent, "1.50");
-  assert.match(badge.shadowRoot.children[0].textContent, /hsl\(0 92% 68%\)/);
-  assert.match(badge.shadowRoot.children[0].textContent, /800 12px/);
+  assert.match(badge.shadowRoot.children[0].textContent, /hsl\(0 80% 68%\)/);
+  assert.match(badge.shadowRoot.children[0].textContent, /700 13px/);
 });
 
-test("room strip renders clean verdict without redundant per-player skill row and reads calibration sample size", async () => {
-  const app = setup(5, true, "/jogador/999", { verdictResults: [
-    { won: true, chance: 65, modelVersion: 4, x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } },
-    { won: false, chance: 55, modelVersion: 4, x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } }, { won: true, chance: null }
-  ] });
+// Matches where the higher rating wins 4 out of 5: a model that proves itself once there are 200.
+const learntMatches = count => Array.from({ length: count }, (_, i) => {
+  const rating = i % 2 ? 1 : -1;
+  return { id: String(1000 + i), won: (rating > 0) === (Math.floor(i / 2) % 5 !== 0), x: { rating, kd: 0, form: 0, maps: 0 } };
+});
+
+test("room strip renders clean verdict without redundant per-player skill row and no win chance before the model is proven", async () => {
+  const app = setup(5, true, "/jogador/999", { learnMatches: learntMatches(150) });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal((await app.send({ type: "GET_LATEST" })).data.chanceSamples, 2);
+  const model = (await app.send({ type: "GET_LATEST" })).data.chanceModel;
+  assert.deepEqual([model.count, model.proven], [150, false]);
   const host = app.card.children.find(child => "gcVerdict" in child.dataset);
   assert.ok(host);
   assert.equal(host.shadowRoot.children.length, 2);
@@ -226,12 +236,14 @@ test("a saved player shows at once and a closed month is not fetched again", asy
     // Fetched after the month closed; the snapshot itself is older than 10 minutes.
     saved.prevMonth.at = Date.now() + 2 * 86_400_000;
     saved.lastMatchCheckedAt = 0;
+    saved.level = 12; // first seen weeks ago; the GC's player card says 17
   }
   const result = await app.send({ type: "ANALYZE", lobbies: discovery.lobbies, force: true });
   // Only the current month and the Rating box, per player: no profile page, no previous month, no card or maps.
   assert.equal(app.getApiCalls(), 40);
   assert.equal(result.lobbies[0].players[0].stats.matches, 4);
   assert.ok(result.lobbies[0].players[0].lastMatchCheckedAt > 0);
+  assert.ok([...app.history.values()].every(saved => saved.level === 17));
 });
 
 test("players show up as they finish instead of after the whole page", async () => {
@@ -337,10 +349,7 @@ test("an incomplete room can be chosen manually as the user's room", async () =>
 });
 
 test("a manually supplied team can be used when the user's room is not listed", async () => {
-  const app = setup(5, true, null, { verdictResults: [
-    { won: true, chance: 65, modelVersion: 4, x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } },
-    { won: false, chance: 55, modelVersion: 4, x: { level: 0, strength: 0, kd: 0, rating: 0, maps: 0, premade: 0 } }
-  ] });
+  const app = setup(5, true, null, { learnMatches: learntMatches(300) });
   await new Promise(resolve => setImmediate(resolve));
   await app.send({ type: "SET_OWN_PLAYERS", players: "200\n201\n202\n203\n204" });
   await new Promise(resolve => setImmediate(resolve));
@@ -357,16 +366,16 @@ test("a manually supplied team can be used when the user's room is not listed", 
   const list = box.children.find(child => child.className === "list");
   assert.match(list.children[0].title, /^Sala Alfa · /);
   assert.match(list.children[0].children.find(child => child.className === "map").textContent,
-    /^Jogar \(melhor → pior\): 1\. Mirage ±0, 2\. Anubis ±0, 3\. Nuke ±0 · Melhor deles: Mirage 86% \(35 registros\)/);
+    /^Menos ruim Mirage$/);
+  // The full map order stays in the tooltip.
+  assert.match(list.children[0].title, /Jogar \(melhor → pior\): 1\. Mirage ±0, 2\. Anubis ±0, 3\. Nuke ±0/);
   assert.equal(box.children.find(child => child.className === "ours").children[1].textContent, "Mirage 86% · Anubis 100% · Nuke 33%");
   const strip = strips[0].shadowRoot.children[1];
-  // The full map detail stays in the panel; this matchup has no favourable map for the compact card.
-  assert.equal(strip.children.find(child => child.className === "compact-map").children[0].textContent, "Mais equilibrado: Mirage ±0");
-  // The level comes from the player-card API (no profile page needed), so the chance and Nv show up.
+  // The model proved itself on the saved matches, so the chance shows, with its real hit rate.
   const chance = strip.children[0].children.find(child => child.className === "chance-block");
   assert.ok(chance);
-  assert.match(chance.children[0].title, /Estimativa experimental · 2 partidas neste modelo/);
-  assert.deepEqual(strip.children.find(child => child.className === "f").children.map(child => child.children[0].textContent), ["Nível", "K/D"]);
+  assert.match(chance.children[0].title, /50%\. Em 240 partidas de teste, o favorito venceu 80%/);
+  assert.deepEqual(strip.children.find(child => child.className === "f").children.map(child => child.children[0].textContent), ["Nível", "K/D", "Menos ruim"]);
 });
 
 test("a new player's GC stats show before the profile page; the Steam checks fill in after it", async () => {
@@ -414,4 +423,99 @@ test("diagnostic report omits player identities and credentials", async () => {
   assert.equal(report.playersFound, 5);
   const serialized = JSON.stringify(report);
   assert.doesNotMatch(serialized, /Sala Alfa|Jogador 1|100|101|cookie|token|authorization/i);
+});
+
+test("the lobby's matches teach the win chance: rival team rebuilt to before the match, 15 a day at most", async () => {
+  const side = (first, won) => Array.from({ length: 5 }, (_, i) => ({ id: first + i, nb_kill: won ? 2 : 1, death: 2 }));
+  const board = { jogos: { players: { team_a: side(200, true), team_b: side(100, false) } } };
+  const ours = { rating: 2829, kd: 0.5, form: 0.5, maps: [] };
+  const entry = { key: "100,101,102,103,104", after: 2, seenAt: Date.now(), team: ours };
+  const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const store = { learnLog: [entry], learnDay: { day: new Date().toDateString(), count: 14 } };
+  const app = setup(5, true, null, store, false, { board, store: true });
+  await settle();
+  const before = app.paths.length;
+  app.minute();
+  await settle();
+  const asked = app.paths.slice(before).filter(path => path.startsWith("/lobby/partida/3/"));
+  assert.equal(asked.length >= 1, true);
+  assert.equal(app.paths.some(path => path === "/api/box/init/204"), true);
+  assert.equal(store.learnMatches.length, 1);
+  const [match] = store.learnMatches;
+  // Match 3 was a loss worth 17 points: the rivals' 2512 goes back to 2529, 300 points under the room's 2829.
+  assert.deepEqual([match.id, match.won, match.x.rating], ["3", false, 2]);
+  assert.equal(store.learnDay.count, 15);
+  // Settled: that sighting is gone. At 15 the day is over, whatever else is waiting.
+  assert.equal(store.learnLog.some(item => item.after === 2), false);
+  store.learnLog = [entry];
+  store.learnMatches = [];
+  const done = app.paths.length;
+  app.minute();
+  await settle();
+  assert.equal(app.paths.length, done);
+  assert.deepEqual(store.learnMatches, []);
+});
+
+test("a new Steam account is marked on the player's slot, with the reason in the tooltip", async () => {
+  const app = setup(5, true, "/jogador/999", {}, false, { newSlots: true, steam: { hours: 1200, ageDays: 40, hoursOk: true, ageOk: false } });
+  for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve));
+  app.flushTimers();
+  const badge = app.players[0].children.find(child => child.dataset?.gcPlayerKd != null);
+  const mark = badge.shadowRoot.children[1].children.find(child => child.className === "mark warn");
+  assert.equal(mark?.textContent, "Nova");
+  assert.match(badge.title, /conta Steam com 40 dias/);
+});
+
+test("Modo Lite: the K/D goes under the box that holds the level badge, not beside the level", async () => {
+  const app = setup(5, true, "/jogador/999", {}, false, { newSlots: true });
+  // slot > [avatar, box > LevelBadge, label]: only the box is the slot's child.
+  const placed = [];
+  for (const slot of app.players) {
+    const badge = { insertAdjacentElement() { placed.push("beside"); } };
+    const box = { querySelector: selector => selector === ".LevelBadge" ? badge : null, insertAdjacentElement(position, element) { placed.push("under"); slot.children.splice(2, 0, element); } };
+    const find = slot.querySelector.bind(slot);
+    slot.querySelector = selector => selector === ".LevelBadge" ? badge : find(selector);
+    slot.children = [{}, box, {}];
+  }
+  for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve));
+  app.flushTimers();
+  assert.ok(placed.length >= 5);
+  assert.equal(placed.includes("beside"), false);
+});
+
+test("Nossa lobby: whoever joins the user's room is shown at once, with a notification when the tab isn't in front", async () => {
+  const app = setup(2, true, "/jogador/100", {}, false, { steam: { v: 2, hours: 300, ageDays: 800, hoursOk: false, ageOk: true, vacBanned: false, gameBans: 1 } });
+  const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const teamBox = () => app.getPanel().shadowRoot.children[2];
+  const names = () => teamBox().children.filter(child => child.className?.startsWith("mate")).map(row => row.children[0].children[0].textContent);
+  await settle();
+  app.flushTimers();
+  await settle();
+  assert.equal(app.notices.length, 0);
+  app.document.hidden = true;
+  app.setPlayerCount(3);
+  app.flushTimers();
+  await settle();
+  app.flushTimers();
+  await settle();
+  // The user (100) isn't listed; the third player joined while the tab was hidden and was still looked up.
+  assert.ok(names().includes("Jogador 3"));
+  assert.equal(names().includes("Jogador 1"), false);
+  assert.equal(app.notices.length, 1);
+  assert.equal(app.notices[0].title, "Jogador 3 entrou na sua lobby");
+  assert.match(app.notices[0].message, /K\/D 0,25 em .*4 partidas · Ban em jogo na Steam · Só 300 h de CS2/);
+  // Leaving and coming straight back isn't announced again.
+  app.setPlayerCount(2); app.flushTimers(); await settle();
+  app.setPlayerCount(3); app.flushTimers(); await settle();
+  assert.equal(app.notices.length, 1);
+});
+
+test("Nossa lobby: nothing opens or notifies with the option off", async () => {
+  const app = setup(2, true, "/jogador/100", { notifyJoined: false });
+  for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
+  app.document.hidden = true;
+  app.setPlayerCount(3); app.flushTimers();
+  for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.notices.length, 0);
+  assert.equal(app.getPanel().shadowRoot.children[2]?.className ?? "box team folded", "box team folded");
 });

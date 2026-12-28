@@ -41,9 +41,9 @@ test("match player panel separates teams and labels missing data", async () => {
   assert.match(rendered, /Time laranja/);
   assert.match(rendered, /GUCCIMANE/);
   assert.match(rendered, /1\.20/);
-  assert.match(rendered, /K\/D agregado 1\.20/);
+  assert.match(rendered, /K\/D 1\.20/);
   assert.match(rendered, /draken/);
-  host.shadowRoot.children[1].children[2].children[3].children[0].onClick();
+  host.shadowRoot.children[1].children[1].children[3].children[0].onClick();
   assert.match(overlay.shadowRoot.children.flatMap(collect).join(" "), /draken/);
   overlay.shadowRoot.children[1].onClick();
   assert.equal(overlay.isConnected, false);
@@ -81,6 +81,6 @@ test("match player panel combines two GC months for a new player", async () => {
   const collect = node => [node.textContent || "", ...(node.children || []).flatMap(collect)];
   const rendered = host.shadowRoot.children.flatMap(collect).join(" ");
   assert.match(rendered, /draken/);
-  assert.match(rendered, /K\/D agregado 1\.20/);
+  assert.match(rendered, /K\/D 1\.20/);
   assert.match(rendered, /18 1\.20/);
 });
