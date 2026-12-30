@@ -143,7 +143,8 @@
   function discover() {
     const found = new Map();
     const me = selfId();
-    for (const card of roomCards()) {
+    const cards = roomCards();
+    for (const card of cards) {
       const players = playersIn(card);
       if (!players.length || players.length > 10) continue;
       if (!card.dataset.gcAnalyzerKey) card.dataset.gcAnalyzerKey = String(++roomKey);
@@ -155,11 +156,15 @@
     const links = document.querySelectorAll('a[href*="lobby"], a[href*="ranked"], a[href*="hub"]');
     for (const link of links) {
       const url = lobbyUrl(link);
-      if (!url) continue;
+      // A room's link carries its number, unlike a menu's. /lobby/partida/{id} is a match already played: GC Booster's
+      // level card links the user's last one, and it was taken for a room holding everybody on the page.
+      if (!url || !/\d{3,}/.test(new URL(url).pathname) || /\/partida\//i.test(url)) continue;
       if (link.closest(roomSelector)) continue;
       let container = link.parentElement;
       let candidate = null;
       for (let depth = 0; container && depth < 7; depth++, container = container.parentElement) {
+        // Holding a room card makes it the list, which would mix the players of several rooms into one.
+        if (container === document.body || cards.some(card => container.contains(card))) break;
         const players = playersIn(container);
         if (players.length >= 5 && players.length <= 10) { candidate = { container, players }; break; }
         if (players.length > 10) break;
@@ -402,7 +407,8 @@
       if (!saved?.player?.stats) return await firstLook(player, months);
       // The level on the page is the current one; the saved one stayed as first seen (1 in 5 players was off by a
       // level or more), so the GC's player card, refreshed every few hours, comes before it.
-      const stale = { ...saved.player, name: player.name || saved.player.name,
+      // A slot without a readable nickname gives the id as the name: the saved nickname is better.
+      const stale = { ...saved.player, name: player.name && player.name !== player.id ? player.name : saved.player.name || player.id,
         level: player.level ?? saved.player.card?.level ?? saved.player.level ?? null };
       remember(player, stale);
       return await revalidate(player, stale, months).catch(() => stale);

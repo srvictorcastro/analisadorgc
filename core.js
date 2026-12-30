@@ -848,10 +848,13 @@
     if (after === null) return kept;
     for (const { lobby, verdict } of ranked) {
       const key = roomKey(lobby.players);
-      if (!["good", "warn", "bad"].includes(verdict.tone) || key.split(",").length < 5) continue;
+      const last = latestMatchId(lobby.players);
+      if (!["good", "warn", "bad"].includes(verdict.tone) || key.split(",").length !== 5) continue;
       const seen = { tone: verdict.tone, label: verdict.label, chance: verdict.chance?.value ?? null,
-        title: lobby.title || "", seenAt: now };
-      const entry = kept.find(item => item.key === key);
+        title: lobby.title || "", seenAt: now, last };
+      // Seen again after the room played: a new entry, since the match may have been the one against the user's team
+      // and the verdict from before it is the one to judge.
+      const entry = kept.find(item => item.key === key && (item.last ?? null) === last);
       if (entry) Object.assign(entry, seen);
       else kept.push({ key, after, ...seen });
     }
@@ -879,7 +882,7 @@
     for (const match of teamMatches(ownPlayers, rosters)) {
       if (done.has(match.id)) continue;
       // The latest sighting before the match is the verdict the team acted on.
-      const claims = open.filter(entry => Number(match.id) > entry.after && faced(entry, match)).sort((a, b) => b.seenAt - a.seenAt);
+      const claims = open.filter(entry => Number(match.id) > entry.after && !(entry.last >= Number(match.id)) && faced(entry, match)).sort((a, b) => b.seenAt - a.seenAt);
       if (!claims.length) continue;
       const { tone, label, chance = null, title } = claims[0];
       settled.push({ matchId: match.id, won: match.won, map: match.map, tone, label, chance,

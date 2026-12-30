@@ -334,3 +334,10 @@ test("without a Steam key the public profile gives the same facts, with no cooki
   assert.equal((await check("", "", 429)).noKey, true);
   assert.equal((await check(xml(cs2("4,105")), "<html>error</html>")).noKey, true);
 });
+
+test("results of the false RANKED Rise / RANKED Pro rooms leave the hit rate; real rooms stay", async () => {
+  const entries = ["RANKED Rise", "Sala Alfa", "RANKED Pro", "ranked da galera"].map(title => ({ title, won: true }));
+  const app = setup(null, [], 400, null, undefined, 3, { verdictResults: entries, verdictLog: entries });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const key of ["verdictResults", "verdictLog"]) assert.deepEqual(Array.from(app.state[key], entry => entry.title), ["Sala Alfa", "ranked da galera"]);
+});

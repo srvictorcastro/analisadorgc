@@ -4,7 +4,7 @@ Extensão Chrome Manifest V3. Na página da Gamers Club, ela acompanha mudanças
 
 ## Download
 
-**Versão atual: 1.26.5** — [GC-Analisador-v1.26.5.zip](https://github.com/srvictorcastro/analisadorgc/raw/main/releases/GC-Analisador-v1.26.5.zip)
+**Versão atual: 1.26.6** — [GC-Analisador-v1.26.6.zip](https://github.com/srvictorcastro/analisadorgc/raw/main/releases/GC-Analisador-v1.26.6.zip)
 
 Baixe o zip, extraia, abra `chrome://extensions`, ative **Modo do desenvolvedor** e clique em **Carregar sem compactação** escolhendo a pasta extraída. Para atualizar, extraia por cima da pasta antiga e clique em **Recarregar** no card da extensão.
 

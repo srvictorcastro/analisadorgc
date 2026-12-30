@@ -638,3 +638,16 @@ test("teammate report: play, bans with their reason, account doubts and what the
   assert.deepEqual(gc.togetherHistory(me, "2", rosters), { matches: 2, wins: 1 });
   assert.equal(gc.togetherHistory(me, "8", rosters), null);
 });
+
+test("hit rate: a room seen again after the match keeps the verdict from before it; only five-player rooms count", () => {
+  const room = (last, size = 5) => ({ title: "Sala", players: Array.from({ length: size }, (_, i) => ({ gcId: String(100 + i), form: [{ id: String(last), won: true }] })) });
+  const own = form => ({ players: [{ gcId: "1", form }] });
+  const before = [{ id: "50", won: true }];
+  let log = gc.logVerdicts([], [{ lobby: room(40), verdict: { tone: "good", label: "Boa para desafiar" } }], own(before), 1000);
+  // The room is back on the list with match 61 already in its figures; the user's own data is still the old one.
+  log = gc.logVerdicts(log, [{ lobby: room(61), verdict: { tone: "bad", label: "Evitar" } }], own(before), 2000);
+  const rosters = new Map([["61", [["1"], ["100", "101", "102", "103", "104"]]]]);
+  const settled = gc.settleVerdicts(log, [], own([...before, { id: "61", won: false, map: "Mirage" }]).players, rosters, 3000);
+  assert.deepEqual(settled.results.map(result => result.label), ["Boa para desafiar"]);
+  assert.deepEqual(gc.logVerdicts([], [{ lobby: room(40, 8), verdict: { tone: "good", label: "Boa para desafiar" } }], own(before), 1000), []);
+});

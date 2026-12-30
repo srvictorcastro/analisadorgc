@@ -13,6 +13,16 @@ const historyReady = chrome.storage.local.get("playerHistory").then(async ({ pla
   await chrome.storage.local.set(Object.fromEntries(Object.entries(playerHistory).map(([id, entry]) => [historyKey(id), entry])));
   await chrome.storage.local.remove("playerHistory");
 }).catch(() => {});
+// Up to v1.26.5 a false room (the whole page, titled after the "Ranked Rise" / "Ranked Pro" banner) entered the hit
+// rate: its results and sightings are taken out.
+const falseRoom = entry => /^RANKED (?:Rise|Pro)$/i.test(String(entry?.title || "").trim());
+chrome.storage.local.get(["verdictResults", "verdictLog"]).then(async stored => {
+  const update = {};
+  for (const key of ["verdictResults", "verdictLog"]) {
+    if (Array.isArray(stored?.[key]) && stored[key].some(falseRoom)) update[key] = stored[key].filter(entry => !falseRoom(entry));
+  }
+  if (Object.keys(update).length) await chrome.storage.local.set(update);
+}).catch(() => {});
 // Players not seen for 30 days are dropped, at most once every 12 hours. The time of the last pass is kept in
 // storage: the service worker restarts after every idle half minute, and a pass used to read the whole storage
 // (10,000+ players, ~30 MB) in one go at each restart, holding up every GC request meanwhile. Now the keys are

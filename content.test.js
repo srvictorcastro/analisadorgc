@@ -572,3 +572,21 @@ test("the same lobby is the reference for each of its members", async () => {
   }
   assert.deepEqual(rosters, Array(3).fill("201,202,203,204,205"));
 });
+
+test("the link to the last match (GC Booster's level card) is not a room", async () => {
+  for (const path of ["/lobby/partida/28578750", "/ranked", "/lobby/12345"]) {
+    const app = setup(5);
+    // Its parent is the whole page, whose players are the rooms' mixed together and whose first title is the banner's.
+    const list = { dataset: {}, parentElement: null, contains: node => node === app.card, querySelectorAll: () => app.players, querySelector: () => ({ textContent: "RANKED Rise" }) };
+    const banner = { href: `https://gamersclub.com.br${path}`, parentElement: list, closest: () => null, getAttribute: () => null, textContent: "RANKED Rise" };
+    app.document.body = list;
+    const all = app.document.querySelectorAll;
+    const linked = selector => selector.startsWith('a[href*="lobby"]') ? [banner] : all(selector);
+    app.document.querySelectorAll = linked;
+    const titles = async () => (await app.send({ type: "DISCOVER" })).lobbies.map(lobby => lobby.title);
+    assert.deepEqual([...await titles()], ["Sala Alfa"]);
+    // With no room listed, the people around it (friends, header) are not a room either.
+    app.document.querySelectorAll = selector => selector.includes("roomCardWrapper") ? [] : linked(selector);
+    assert.deepEqual([...await titles()], []);
+  }
+});
