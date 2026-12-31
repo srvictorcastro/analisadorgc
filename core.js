@@ -296,7 +296,9 @@
       matchmakingLevel: Number.isInteger(number(data.matchmakingLevel)) && number(data.matchmakingLevel) >= 1 && number(data.matchmakingLevel) <= 100 ? number(data.matchmakingLevel) : null,
       firepower: Number.isFinite(Number(data.firepower)) ? Math.round(Number(data.firepower)) : null,
       teamwork: Number.isFinite(Number(data.teamwork)) ? Math.round(Number(data.teamwork)) : null,
-      major: flag(data.isMajorPlayer), pro: flag(data.isPro) };
+      major: flag(data.isMajorPlayer), pro: flag(data.isPro),
+      // The GC's official account, given to pro players: fer has it, with isPro false (read live 2026-12-31).
+      official: flag(data.isOfficial) };
   }
   function combineMonths(months) {
     if (!months.length || months.some(month => !month)) return null;
@@ -492,6 +494,7 @@
     if (!own || lobby.levelDifference === null || lobby.kdDifference === null) return "unknown";
     if (lobby.players.some(player => player.steam?.hoursOk === false || player.steam?.ageOk === false ||
       player.steam?.vacBanned === true || (player.steam?.gameBans ?? 0) > 0)) return "not-recommended";
+    if (lobby.players.some(isOfficial)) return "not-recommended";
     if (lobby.spread?.trap || lobby.spread?.smurfs.length) return "not-recommended";
     if (lobby.players.some(player => !hoursPass(player.steam) || !agePass(player.steam) ||
       player.steam?.vacBanned !== false || player.steam?.gameBans !== 0)) return "unknown";
@@ -509,6 +512,7 @@
   // user's team plays above its level more than the team does, so it is never "Boa para desafiar". 10 points is
   // half a spread per player; the match data showed no strong effect, so the rule only catches clear gaps.
   const STRONGER_BY = 10;
+  const isOfficial = player => Boolean(player?.card?.official || player?.card?.pro || player?.card?.major);
   // "fail" = any ban, low hours, new account or community flag; "pass" = Steam hours and age confirmed.
   function accountState(player) {
     const steam = player.steam || {};
@@ -598,10 +602,27 @@
     const figures = new Set([delta("Nível", lobby.levelDifference, 1), delta("K/D", lobby.kdDifference),
       delta("Nota do time", lobby.strengthDifference, 0), historyText(lobby.history)]);
     const verdict = baseVerdict(lobby, own);
+    // An account still to be checked can turn any of these into "Evitar" (a ban, a new account), so the verdict says it
+    // is not final. In the first reason, the only one the strip shows. "Provável boa" already says it.
+    const unchecked = lobby.players.filter(player => accountState(player) === "pending" && (player.steam?.pending || player.steam?.noKey)).length;
+    if (unchecked && verdict.tone === "warn" && verdict.label !== "Provável boa") {
+      verdict.reasons[0] += ` · falta checar ${unchecked} conta${unchecked > 1 ? "s" : ""}`;
+    }
     return { ...verdict, notes: verdict.reasons.filter(reason => !figures.has(reason)) };
   }
   function baseVerdict(lobby, own) {
     if (lobby.players.some(player => !player.stats && !player.error)) return { tone: "loading", label: "Analisando…", reasons: [] };
+    // A room with a pro player is never worth challenging, whatever the figures say or even with some of them missing.
+    const officials = lobby.players.filter(isOfficial);
+    if (officials.length) {
+      const alerts = lobby.players.filter(player => accountState(player) === "fail")
+        .map(player => `${String(player.name || player.id || "Jogador")} (${accountAlerts(player).join("; ") || "critério de conta não atendido"})`);
+      return { tone: "bad", label: "Evitar · Pro player", reasons: [
+        `${officials.length > 1 ? "Contas oficiais" : "Conta oficial"}: ${officials.map(player => String(player.name || player.id || "Jogador")).join(", ")}`,
+        ...(alerts.length ? [`Com alerta: ${alerts.join(" · ")}`] : []),
+        delta("Nível", lobby.levelDifference, 1), delta("K/D", lobby.kdDifference), delta("Nota do time", lobby.strengthDifference, 0),
+        historyText(lobby.history)].filter(Boolean) };
+    }
     // A failed player is retried shortly; meanwhile the strip says why there's no verdict.
     const failed = lobby.players.filter(player => player.error && !player.stats);
     if (failed.length) return { tone: "neutral", label: "Sem dados", reasons: [`${failed.length} jogador${failed.length > 1 ? "es" : ""} sem dados: ${failed[0].error}`] };
@@ -1174,5 +1195,5 @@
     }
     return [...players.values()];
   }
-  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, vetoPlan, mapName, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, winChance, accountMark, togetherHistory, teammateReport, roomKey, teamSnapshot, teamGaps, beforeMatch, logRooms, playedRooms, chanceModel, skillScore, impactZ, gcTop, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
+  root.GCAnalyzer = { monthKeys, parseMonth, readStats, latestMatchRef, recentForm, playerRating, lastMatchStats, monthDetails, matchPlayerStats, matchTeams, rivalHistory, mapStats, teamMaps, mapEdges, mapMatchup, mapVeto, vetoPlan, mapName, activeMapPool, mapNotes, parsePlayerCard, combineMonths, assessLobby, hoursPass, agePass, levelSpread, assessRelativeLobby, accountState, isOfficial, challengeVerdict, lobbyVerdict, rankLobbies, lobbyFacts, mapPlan, logVerdicts, settleVerdicts, verdictAccuracy, winChance, accountMark, togetherHistory, teammateReport, roomKey, teamSnapshot, teamGaps, beforeMatch, logRooms, playedRooms, chanceModel, skillScore, impactZ, gcTop, extractPlayerId, extractSteamId, extractGcLevel, summarizeLobby, compareLobbies, parsePlayerInput };
 })(typeof module === "object" && module.exports ? module.exports : globalThis);

@@ -200,6 +200,7 @@ details.inline[open] > summary { margin-bottom: 8px; }
 .tag { display: inline-grid; place-items: center; min-width: 14px; height: 14px; margin-left: 5px; padding: 0 3px; border-radius: 4px;
   font-size: 9px; font-weight: 900; vertical-align: 1px; }
 .tag.verified { background: var(--blue); color: #fff; }
+.tag.official { background: var(--gold); color: #1b1300; }
 .tag.prime { background: var(--gold); color: #1b1300; }
 .player-detail { padding: 10px 6px 12px; }
 .external { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; }

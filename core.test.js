@@ -651,3 +651,27 @@ test("hit rate: a room seen again after the match keeps the verdict from before 
   assert.deepEqual(settled.results.map(result => result.label), ["Boa para desafiar"]);
   assert.deepEqual(gc.logVerdicts([], [{ lobby: room(40, 8), verdict: { tone: "good", label: "Boa para desafiar" } }], own(before), 1000), []);
 });
+
+test("a verdict given before every account was checked says so, and a ban found later turns it into Evitar", () => {
+  const ok = { stats: { kd: 1 }, steam: { hoursOk: true, ageOk: true, vacBanned: false, gameBans: 0 } };
+  const verdict = steam => gc.challengeVerdict({ players: [ok, ok, ok, ok, { ...ok, steam }], levelDifference: 0.6, kdDifference: 0.02 }, { id: "own" });
+  for (const steam of [{ pending: true }, { noKey: true }]) {
+    assert.deepEqual([verdict(steam).label, verdict(steam).notes[0]], ["Equilibrada", "K/D quase igual · falta checar 1 conta"]);
+  }
+  assert.equal(verdict(ok.steam).notes[0], "K/D quase igual");
+  assert.equal(verdict({ ...ok.steam, gameBans: 1 }).label, "Evitar");
+});
+
+test("a room with an official account is never recommended, even with good figures or a player without data", () => {
+  const card = gc.parsePlayerCard({ level: 20, verified: true, isOfficial: true, isPro: false });
+  assert.deepEqual([card.official, gc.isOfficial({ card })], [true, true]);
+  const ok = { stats: { kd: 0.8 }, steam: { hoursOk: true, ageOk: true, vacBanned: false, gameBans: 0 }, card: { verified: true, official: false } };
+  const room = (...rest) => ({ status: "recommended", players: [ok, ok, ok, ...rest], levelDifference: -0.5, kdDifference: -0.1 });
+  assert.equal(gc.challengeVerdict(room(ok, ok), { id: "own" }).tone, "good");
+  const verdict = gc.challengeVerdict(room({ name: "fer", error: "429", card }, ok), { id: "own" });
+  assert.deepEqual([verdict.tone, verdict.label, verdict.notes], ["bad", "Evitar · Pro player", ["Conta oficial: fer"]]);
+  const banned = { ...ok, name: "X", steam: { ...ok.steam, gameBans: 1 } };
+  assert.deepEqual(gc.challengeVerdict(room({ ...ok, name: "fer", card }, banned), { id: "own" }).notes,
+    ["Conta oficial: fer", "Com alerta: X (1 banimento em jogo)"]);
+  assert.equal(gc.assessRelativeLobby({ ...room({ ...ok, card }, ok), spread: null }, { id: "own" }), "not-recommended");
+});

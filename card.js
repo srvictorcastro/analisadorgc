@@ -308,7 +308,7 @@
     if (card.verified) meta.append(el("span", "gcx-badge gcx-verified", "✓ Verificado"));
     if (card.prime) meta.append(el("span", "gcx-badge gcx-prime", "★ Prime"));
     // GC flags for professional players (Major) and the level the GC matchmaking really uses.
-    if (card.major || card.pro) meta.append(el("span", "gcx-badge gcx-pro", card.major ? "🏆 Pro · Major" : "🏆 Pro"));
+    if (card.major || card.pro || card.official) meta.append(el("span", "gcx-badge gcx-pro", card.major ? "🏆 Pro · Major" : card.pro ? "🏆 Pro" : "🏆 Conta oficial"));
     if (Number.isInteger(card.matchmakingLevel) && Number.isInteger(player.level) && card.matchmakingLevel !== player.level) {
       const gap = card.matchmakingLevel - player.level;
       const mm = el("span", gap >= 3 ? "gcx-bad" : "", `Joga como Nv ${card.matchmakingLevel}`);

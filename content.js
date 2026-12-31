@@ -20,7 +20,7 @@
   const SLOW_TTL = 6 * 60 * 60_000;
   const STEAM_TTL = 24 * 60 * 60_000;
   const WATCH_TTL = 6 * 60 * 60_000;
-  const DATA_VERSION = 4;
+  const DATA_VERSION = 5;
   let roomKey = 0;
   let progress = { total: 0, completed: 0 };
   let latest = null;
@@ -272,7 +272,8 @@
   // Monthly totals and the Rating box refresh every 10 minutes; verified/Prime and map history every 6 hours.
   // Every request goes out at once; the background caps how many reach the GC together.
   async function recentData(id, months, previous = {}) {
-    const slow = previous.dataVersion !== DATA_VERSION || !(Date.now() - (previous.slowCheckedAt || 0) < SLOW_TTL);
+    // A card saved before the official account was read is asked again until the GC answers.
+    const slow = previous.dataVersion !== DATA_VERSION || (previous.card && previous.card.official === undefined) || !(Date.now() - (previous.slowCheckedAt || 0) < SLOW_TTL);
     const kept = closedMonth(previous.prevMonth, months[0]);
     const [bodies, box, card, maps] = await Promise.allSettled([
       Promise.all(months.map((month, index) => index === 0 && kept ? null : fetchMonth(id, month))),
@@ -932,10 +933,11 @@
         const hue = kd === null ? null : Math.round(Math.max(0, Math.min(120, 60 - ((kd - expectedKd) / 0.35) * 60)));
         const color = hue === null ? "#9aa7b5" : `hsl(${hue} 80% 68%)`;
         const mark = player ? GC.accountMark(player) : null;
+        const official = GC.isOfficial(player);
         const badges = paintAccountBadges(slot, player?.card);
         let host = slot.querySelector("[data-gc-player-kd]");
         if (host?.dataset.gcPlayerKd === value && host.dataset.gcPlayerHue === String(hue) && host.dataset.gcPlayerMark === (mark?.title ?? "") &&
-          host.dataset.gcPlayerBadges === badges.join()) continue;
+          host.dataset.gcPlayerBadges === badges.join() && host.dataset.gcPlayerOfficial === String(official)) continue;
         if (!host) {
           host = document.createElement("span");
           host.dataset.gcPlayerKd = "";
@@ -948,16 +950,19 @@
         host.dataset.gcPlayerHue = String(hue);
         host.dataset.gcPlayerMark = mark?.title ?? "";
         host.dataset.gcPlayerBadges = badges.join();
+        host.dataset.gcPlayerOfficial = String(official);
         host.title = skill
           ? `K/D (${skill.kdPeriod}, ${skill.kdMatches} partidas): ${value} · típico do Nv ${skill.level ?? "?"}: ${expectedKd.toFixed(2)}`
           : `K/D médio dos dois últimos meses: ${value}${stats?.matches ? ` (${stats.matches} partidas)` : ""}`;
         const badge = el("span", "badge");
         badge.append(el("small", "", "K/D"), el("b", "", value));
         if (badges.length) badge.append(accountTags({ prime: badges.includes("prime"), verified: badges.includes("verified") }));
+        if (official) badge.append(el("span", "mark pro", "Pro"));
+        if (official) host.title += " · Conta oficial (pro player)";
         // Whose account the verdict warns about: new Steam account, few hours, ban or community flag.
         if (mark) badge.append(el("span", `mark ${mark.tone}`, mark.text));
         if (mark) host.title += ` · ${mark.title}`;
-        host.shadowRoot.replaceChildren(el("style", "", `:host{all:initial;display:block;text-align:center;pointer-events:none}.badge{display:block;margin:3px 0 1px}small{display:none}b{color:${color};font:700 13px/1.2 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}${TAG_CSS}.tags{justify-content:center;margin-top:3px}.mark{display:block;width:fit-content;margin:3px auto 0;padding:1px 5px;border-radius:99px;background:#fbbf24;color:#1c1500;font:700 10px/1.3 system-ui,"Segoe UI",sans-serif;white-space:nowrap}.mark.bad{background:#ff7a6b;color:#250805}`), badge);
+        host.shadowRoot.replaceChildren(el("style", "", `:host{all:initial;display:block;text-align:center;pointer-events:none}.badge{display:block;margin:3px 0 1px}small{display:none}b{color:${color};font:700 13px/1.2 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}${TAG_CSS}.tags{justify-content:center;margin-top:3px}.mark{display:block;width:fit-content;margin:3px auto 0;padding:1px 5px;border-radius:99px;background:#fbbf24;color:#1c1500;font:700 10px/1.3 system-ui,"Segoe UI",sans-serif;white-space:nowrap}.mark.bad{background:#ff7a6b;color:#250805}.mark.pro{background:#f5b301;color:#1b1300}`), badge);
       }
     }
   }

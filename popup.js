@@ -177,6 +177,11 @@
       const name = node("span", "name", player.name);
       if (player.card?.verified) name.append(node("b", "tag verified", "✓"));
       if (player.card?.prime) name.append(node("b", "tag prime", "P"));
+      if (GCAnalyzer.isOfficial(player)) {
+        const tag = node("b", "tag official", "Pro");
+        tag.title = "Conta oficial (pro player)";
+        name.append(tag);
+      }
       if (player.card?.verified) name.querySelector(".verified").title = "Verificado";
       if (player.card?.prime) name.querySelector(".prime").title = "Prime";
       summary.append(dot, name, level, kdCell, lastCell);
